@@ -1,4 +1,4 @@
-.. currentmodule:: stream_membership
+.. currentmodule:: thalweg
 
 API Documentation
 ==================
@@ -6,25 +6,25 @@ API Documentation
 Below are the detailed descriptions for each function and class used in the package.
 
 
-.. autoclass:: stream_membership.model.ModelMixin
+.. autoclass:: thalweg.model.ModelMixin
    :members:
    :undoc-members:
    :show-inheritance:
 
-.. autoclass:: stream_membership.model.ModelComponent
+.. autoclass:: thalweg.model.ModelComponent
    :members:
    :undoc-members:
    :show-inheritance:
 
-.. autoclass:: stream_membership.model.ComponentMixtureModel
+.. autoclass:: thalweg.model.ComponentMixtureModel
    :members:
    :undoc-members:
    :show-inheritance:
 
-.. attribute:: stream_membership.model.ComponentMixtureModel.coord_names
+.. attribute:: thalweg.model.ComponentMixtureModel.coord_names
    :no-index:
 
-.. automodule:: stream_membership.plot
+.. automodule:: thalweg.plot
    :members:
    :undoc-members:
    :member-order: bysource

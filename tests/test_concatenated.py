@@ -5,8 +5,8 @@ import pytest
 from numpyro import distributions as dist
 from numpyro.infer import Predictive
 
-from stream_membership.distributions import NormalSpline
-from stream_membership.distributions.concatenated import (
+from thalweg.distributions import NormalSpline
+from thalweg.distributions.concatenated import (
     ConcatenatedConstraints,
     ConcatenatedDistributions,
     _transform_to_concatenated,

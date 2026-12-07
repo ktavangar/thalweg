@@ -7,8 +7,8 @@ from numpyro.infer import SVI, Predictive, Trace_ELBO
 from numpyro.infer.autoguide import AutoDelta
 from scipy.interpolate import InterpolatedUnivariateSpline
 
-from stream_membership import ModelComponent
-from stream_membership.distributions import (
+from thalweg import ModelComponent
+from thalweg.distributions import (
     IndependentGMM,
     NormalSpline,
     TruncatedNormalSpline,

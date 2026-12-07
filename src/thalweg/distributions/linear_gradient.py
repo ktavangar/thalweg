@@ -293,6 +293,31 @@ class LinearGradientSplineWithGap(dist.Distribution):
         component built to be evaluated on the full sample: the density is
         then the plain (un-excised) polynomial, normalized over the whole
         ``[low, high]`` (using the ``a_vals`` fit with the gap excised).
+    mask_circles (optional)
+        Array of shape (M, 3), rows ``(x_c, y_c, r)``: circular holes cut out
+        of the (x, value) plane, e.g. sky regions masked around dwarf
+        galaxies or globular clusters (x = phi1, value = phi2, all in deg).
+        No sample ever has stars inside them, so ``log_prob`` is ALWAYS
+        divided by ``1 - P_mask(x)`` (independent of ``gap_renormalize``),
+        where ``P_mask(x)`` is the model's mass in the phi2 chord(s) of the
+        circles at that x: ``|value - y_c| < sqrt(r^2 - ((x - x_c) cos y_c)^2)``
+        (on-sky angular radius, small-angle). Overlap of a hole with the gap
+        is counted once; holes are assumed not to overlap each other.
+        None (default) = no holes, identical to the previous behaviour.
+    x_dist, x_grid (optional, with mask_circles)
+        The component's marginal distribution of x (e.g. the phi1 GMM, passed
+        with ``FromDist("phi1")``) and a fine grid over its range. With both
+        given, the holes are handled by a GLOBAL normalization instead of a
+        per-x one: the joint density of (x, value) is
+        ``p_x(x) p(value | x) / Z`` on the unmasked area, with
+        ``Z = int p_x(x) [1 - P_mask(x)] dx`` (trapezoid rule on x_grid,
+        P_mask relative to the gap-renormalized conditional). Then ``p_x`` is
+        the density the sky would have without the holes, and the dip in the
+        observed x counts across a hole comes from the geometry rather than
+        from ``p_x`` (which, as a smooth GMM, could not follow a narrow dip).
+        Without them, the conditional is renormalized at each x over its
+        unmasked range (then ``p_x`` itself must follow the dip).
+        ``sample`` always draws from the per-x renormalized conditional.
     """
 
     def __init__(
@@ -307,6 +332,9 @@ class LinearGradientSplineWithGap(dist.Distribution):
         spline_k: int = 3,
         clip_a: tuple[float | None, float | None] = (None, None),
         gap_renormalize: bool = True,
+        mask_circles: ArrayLike | None = None,
+        x_dist: Any = None,
+        x_grid: ArrayLike | None = None,
     ) -> None:
         x = jnp.asarray(x)
         super().__init__(batch_shape=x.shape, event_shape=())
@@ -315,6 +343,13 @@ class LinearGradientSplineWithGap(dist.Distribution):
         self.low = low
         self.high = high
         self.gap_renormalize = bool(gap_renormalize)
+        self.mask_circles = (
+            None
+            if mask_circles is None or len(mask_circles) == 0
+            else jnp.atleast_2d(jnp.asarray(mask_circles, dtype=float))
+        )
+        self.x_dist = x_dist
+        self.x_grid = None if x_grid is None else jnp.asarray(x_grid)
         self.gap_center_spl = gap_center_spl
         if isinstance(gap_half_width, InterpolatedUnivariateSpline):
             self.gap_half_width_spl = gap_half_width
@@ -368,6 +403,97 @@ class LinearGradientSplineWithGap(dist.Distribution):
         p_gap = _clip_preserve_gradients(p_gap, 0.0, 1 - 1e-6)
         return jnp.log1p(-p_gap)
 
+    def _mask_bounds(self, x: ArrayLike) -> tuple[jax.Array, jax.Array]:
+        """phi2 chord ``[m1, m2]`` of each mask circle at `x`, shape (M, *x.shape);
+        an empty chord (x outside the circle) has m1 = m2 = y_c."""
+        c = self.mask_circles
+        xc, yc, r = (c[:, i].reshape((-1,) + (1,) * jnp.ndim(x)) for i in range(3))
+        dx = (jnp.asarray(x)[None] - xc) * jnp.cos(jnp.deg2rad(yc))
+        h = jnp.sqrt(jnp.clip(r**2 - dx**2, 0.0, None))
+        return yc - h, yc + h
+
+    def _excised_mass(self, cdf, x: ArrayLike, s: ArrayLike | None = None) -> jax.Array:
+        """Model mass in the excised region (gap if ``gap_renormalize``, plus the
+        mask chords, overlaps counted once), in the rescaled coordinate. With `s`,
+        only the part below `s` (for the observed CDF used in sampling).
+        `cdf(s)` is the base CDF with the shape parameters already bound."""
+        span = self.high - self.low
+
+        def seg(lo, hi):
+            lo = jnp.clip((lo - self.low) / span, 0.0, 1.0)
+            hi = jnp.maximum(jnp.clip((hi - self.low) / span, 0.0, 1.0), lo)
+            top = hi if s is None else jnp.clip(s, lo, hi)
+            return cdf(top) - cdf(lo)
+
+        total = 0.0
+        if self.gap_renormalize:
+            g1, g2 = self._gap_bounds(x)
+            total = total + seg(g1, g2)
+        if self.mask_circles is not None:
+            m1, m2 = self._mask_bounds(x)
+            total = total + seg(m1, m2).sum(0)
+            if self.gap_renormalize:
+                total = total - seg(jnp.maximum(m1, g1[None]), jnp.minimum(m2, g2[None])).sum(0)
+        return total
+
+    def _mask_log_norm(self, cdf_at, x: ArrayLike) -> jax.Array:
+        """Log of the normalization correction for the excised region at the stars'
+        x. `cdf_at(x)` returns the base CDF function (of s) with the shape
+        parameters evaluated at x. Per-x: log(1 - E(x)). Global (x_dist and
+        x_grid set): log(1 - P_gap(x)) [if gap_renormalize] + log Z."""
+        clip = lambda m: _clip_preserve_gradients(m, 0.0, 1 - 1e-6)
+        if self.x_dist is None or self.x_grid is None:
+            return jnp.log1p(-clip(self._excised_mass(cdf_at(x), x)))
+        xg = self.x_grid
+        cdf_g = cdf_at(xg)
+        e_g = clip(self._excised_mass(cdf_g, xg))
+        if self.gap_renormalize:
+            g1, g2 = self._gap_bounds(xg)
+            span = self.high - self.low
+            s1 = jnp.clip((g1 - self.low) / span, 0.0, 1.0)
+            s2 = jnp.clip((g2 - self.low) / span, 0.0, 1.0)
+            pg_g = clip(cdf_g(s2) - cdf_g(s1))
+            keep = (1 - e_g) / (1 - pg_g)
+        else:
+            keep = 1 - e_g
+        px = jnp.exp(jnp.reshape(self.x_dist.log_prob(xg[:, None] if self._x_dist_2d() else xg), xg.shape))
+        log_z = jnp.log(jnp.trapezoid(px * keep, xg) / jnp.trapezoid(px, xg))
+        out = log_z
+        if self.gap_renormalize:
+            g1, g2 = self._gap_bounds(x)
+            span = self.high - self.low
+            cdf_x = cdf_at(x)
+            s1 = jnp.clip((g1 - self.low) / span, 0.0, 1.0)
+            s2 = jnp.clip((g2 - self.low) / span, 0.0, 1.0)
+            out = out + jnp.log1p(-clip(cdf_x(s2) - cdf_x(s1)))
+        return out
+
+    def _x_dist_2d(self) -> bool:
+        """IndependentGMM-style marginals have event_shape (1,) and want (N, 1) values."""
+        return tuple(getattr(self.x_dist, "event_shape", ())) == (1,)
+
+    def _icdf_bisect(self, cdf, p, n_iter: int = 50):
+        """Invert a monotone CDF on s in [0, 1] by bisection (sampling only)."""
+        lo = jnp.zeros_like(p)
+        hi = jnp.ones_like(p)
+
+        def body(_, carry):
+            lo, hi = carry
+            mid = 0.5 * (lo + hi)
+            go_up = cdf(mid) < p
+            return jnp.where(go_up, mid, lo), jnp.where(go_up, hi, mid)
+
+        lo, hi = lax.fori_loop(0, n_iter, body, (lo, hi))
+        return self.low + 0.5 * (lo + hi) * (self.high - self.low)
+
+    def _sample_excised(self, key, shape, cdf, x):
+        """Inverse-CDF sampling of the excised, renormalized density: solve
+        (F(s) - E(s)) / (1 - E) = v by bisection, E(s) = excised mass below s."""
+        e_tot = _clip_preserve_gradients(self._excised_mass(cdf, x), 0.0, 1 - 1e-6)
+        v = jax.random.uniform(key, shape=shape)
+        obs = lambda s: (cdf(s) - self._excised_mass(cdf, x, s)) / (1 - e_tot)
+        return self._icdf_bisect(obs, v)
+
     def _tilt(self, x: ArrayLike) -> jax.Array:
         return _clip_preserve_gradients(self._a_spl(x), *self.clip_a)
 
@@ -399,6 +525,9 @@ class LinearGradientSplineWithGap(dist.Distribution):
         """
         x = self.x if x is None else jnp.asarray(x)
         a = self._tilt(x)
+        if self.mask_circles is not None:
+            shape = tuple(sample_shape) + x.shape
+            return self._sample_excised(key, shape, lambda s: self._cdf_s(a, s), x)
         if not self.gap_renormalize:
             return LinearGradient1D(a=a, low=self.low, high=self.high).sample(
                 key, sample_shape
@@ -445,6 +574,9 @@ class LinearGradientSplineWithGap(dist.Distribution):
         x = self.x if x is None else jnp.asarray(x)
         a = self._tilt(x)
         helper = LinearGradient1D(a=a, low=self.low, high=self.high)
+        if self.mask_circles is not None:
+            cdf_at = lambda xx: (lambda s, aa=self._tilt(xx): self._cdf_s(aa, s))
+            return helper.log_prob(value) - self._mask_log_norm(cdf_at, x)
         if not self.gap_renormalize:
             return helper.log_prob(value)
         return helper.log_prob(value) - self._gap_log_mass(a, x)
@@ -509,6 +641,9 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
         clip_a: tuple[float | None, float | None] = (None, None),
         clip_b: tuple[float | None, float | None] = (None, None),
         gap_renormalize: bool = True,
+        mask_circles: ArrayLike | None = None,
+        x_dist: Any = None,
+        x_grid: ArrayLike | None = None,
     ) -> None:
         super().__init__(
             a_vals=a_vals,
@@ -521,6 +656,9 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
             spline_k=spline_k,
             clip_a=clip_a,
             gap_renormalize=gap_renormalize,
+            mask_circles=mask_circles,
+            x_dist=x_dist,
+            x_grid=x_grid,
         )
         self.clip_b = tuple(clip_b)
         self.b_vals = jnp.array(b_vals)
@@ -583,6 +721,8 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
         x = self.x if x is None else jnp.asarray(x)
         a, b = self._tilt(x), self._curv(x)
         shape = tuple(sample_shape) + x.shape
+        if self.mask_circles is not None:
+            return self._sample_excised(key, shape, lambda s: self._cdf_s2(a, b, s), x)
         if not self.gap_renormalize:
             p = jax.random.uniform(key, shape=shape)
             return self._icdf2(
@@ -601,7 +741,10 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
         s = (value - self.low) / (self.high - self.low)
         dens = _clip_preserve_gradients(self._poly(a, b, s), 1e-6, None)
         lp = jnp.log(dens) - jnp.log(self.high - self.low)
-        if self.gap_renormalize:
+        if self.mask_circles is not None:
+            cdf_at = lambda xx: (lambda s, aa=self._tilt(xx), bb=self._curv(xx): self._cdf_s2(aa, bb, s))
+            lp = lp - self._mask_log_norm(cdf_at, x)
+        elif self.gap_renormalize:
             p_gap, _ = self._gap_mass2(a, b, x)
             lp = lp - jnp.log1p(-p_gap)
         return jnp.where(self.support.check(value), lp, -jnp.inf)

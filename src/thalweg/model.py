@@ -752,7 +752,7 @@ class ModelComponent(eqx.Module, ModelMixin):
                 # ("<component>:<coord>:modeldata") and scoring the observation
                 # with Normal(true, err), the latent is integrated out exactly:
                 # each Gaussian-family density is convolved with N(0, err) (see
-                # stream_membership/distributions/convolved.py). The fitted scale
+                # thalweg/distributions/convolved.py). The fitted scale
                 # parameters are still intrinsic (deconvolved) widths. This removes
                 # two guide parameters per star and the sampling noise they add,
                 # so SVI converges in fewer steps and works with 1 particle.
@@ -925,7 +925,12 @@ class ModelComponent(eqx.Module, ModelMixin):
 
             # Integrates over the other coordinate to get the marginal distribution for
             # x:
-            ln_p_x = ln_simpson(ln_p, grid2_c, axis=0)
+            # Log-space trapezoid rule (positive weights). ln_simpson's even-N
+            # last-interval (Cartwright) correction has a negative weight and returns
+            # NaN where the density falls steeply toward the grid edge (e.g. the
+            # off-track (phi1, phi2) term beyond the node lattice), which blanked whole
+            # phi1 columns of the kinematic model panels.
+            ln_p_x = _ln_trapezoid(ln_p, grid2_c, axis=0)
             x_grid = grid1_c
 
         else:
@@ -969,6 +974,15 @@ class ModelComponent(eqx.Module, ModelMixin):
         custom priors or regularizations that are not part of the model components.
         """
         return 0.0
+
+
+def _ln_trapezoid(ln_y, x, axis=0):
+    """log of the trapezoid-rule integral of exp(ln_y) over x along `axis` (x same shape as ln_y)."""
+    ln_y = jnp.moveaxis(jnp.asarray(ln_y), axis, 0)
+    x = jnp.moveaxis(jnp.asarray(x), axis, 0)
+    dx = jnp.diff(x, axis=0)
+    w = jnp.zeros_like(x).at[:-1].add(0.5 * dx).at[1:].add(0.5 * dx)
+    return jax.scipy.special.logsumexp(ln_y, b=w, axis=0)
 
 
 class ComponentMixtureModel(eqx.Module, ModelMixin):
@@ -1214,7 +1228,7 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
         density for that coordinate is analytically convolved with the
         per-star Gaussian error, p_k(x_obs) = int p_k(t) N(x_obs | t, err) dt
         (exact for the (truncated) Normal families used here; see
-        ``stream_membership.distributions.convolved``). The fitted scales are
+        ``thalweg.distributions.convolved``). The fitted scales are
         intrinsic (deconvolved) widths. Joint (tuple) coordinates don't
         support errors.
 
@@ -1257,7 +1271,7 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
             # ANALYTIC ERROR CONVOLUTION: the observed values are used directly,
             # and coordinates with errors are scored below with each
             # component's density convolved with N(0, err) (see
-            # stream_membership/distributions/convolved.py). The fitted scales
+            # thalweg/distributions/convolved.py). The fitted scales
             # are intrinsic (deconvolved) widths.
             values[name] = x
             e = err.get(name)

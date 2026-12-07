@@ -31,9 +31,9 @@ import pytest
 from numpyro.infer import SVI, Trace_ELBO
 from numpyro.infer.autoguide import AutoNormal
 
-from stream_membership import ModelComponent
-from stream_membership.distributions import IndependentGMM, TruncatedNormalGMMConditional
-from stream_membership.model import ComponentMixtureModel, FromDist
+from thalweg import ModelComponent
+from thalweg.distributions import IndependentGMM, TruncatedNormalGMMConditional
+from thalweg.model import ComponentMixtureModel, FromDist
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:Using `field\\(init=False\\)`:UserWarning"
@@ -601,7 +601,7 @@ def test_to_scalar_mixture_vectorized_matches_loop():
 def test_precomputed_anchors_and_compute_dtype_match_direct():
     """`log_prob_convolved` with `PrecomputedAnchors` (+ float32 compute) must
     match the direct float64 evaluation for a fixed 2D (phi1, phi2) grid."""
-    from stream_membership.distributions import PrecomputedAnchors
+    from thalweg.distributions import PrecomputedAnchors
 
     rng = np.random.default_rng(0)
     K, N = 12, 200

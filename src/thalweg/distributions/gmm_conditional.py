@@ -90,7 +90,7 @@ class TruncatedNormalGMMConditional(dist.Distribution):
     possibly D>1, e.g. a joint ("phi1","phi2") grid) -- *not* resampled
     independently. In practice ``conditioning_dist`` is a sibling
     coordinate's (joint) marginal (e.g. "phi1", or ("phi1","phi2")), shared
-    via `stream_membership.model.FromDist` in a `ModelComponent`'s
+    via `thalweg.model.FromDist` in a `ModelComponent`'s
     `coord_parameters`, so that this coordinate (e.g. "pm1") and any other
     conditional coordinates built the same way (e.g. "pm2",
     "radial_velocity") all agree on which of the K underlying "nodes" a
@@ -300,7 +300,7 @@ class TruncatedNormalGMMConditional(dist.Distribution):
         """
         Log density convolved with per-value Gaussian errors ``err``: each of
         the K truncated-Normal components is convolved with N(0, err) (see
-        ``stream_membership.distributions.convolved``), with the same
+        ``thalweg.distributions.convolved``), with the same
         responsibilities as ``log_prob``. No support mask/sentinel is needed:
         the convolved density is finite everywhere.
 

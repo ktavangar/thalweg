@@ -16,7 +16,7 @@ class FlowDensity(dist.Distribution):
     color-magnitude density).
 
     This follows the same conditioning convention as
-    :class:`~stream_membership.distributions.normal_spline.NormalSpline`: the flow can
+    :class:`~thalweg.distributions.normal_spline.NormalSpline`: the flow can
     be conditioned on some other coordinate (e.g. ``phi1``), and the conditioning
     array ``x`` is fixed at construction time but can be overridden by passing a new
     ``x`` when calling ``.log_prob()`` or ``.sample()``. This is needed, for example,

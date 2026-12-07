@@ -136,7 +136,7 @@ class NormalSpline(dist.Distribution):
         measurement errors ``err``, i.e. ``Normal(loc(x), sqrt(scale(x)**2 +
         err**2))``. The spline ``scale`` stays the intrinsic width. Used by the
         model in place of per-star ``:modeldata`` latents; see
-        ``stream_membership.distributions.convolved``.
+        ``thalweg.distributions.convolved``.
         """
         helper = self._make_helper_dist(x)
         return log_normal_convolved(value, helper.loc, helper.scale, err)
@@ -278,7 +278,7 @@ class TruncatedNormalSpline(NormalSpline):
         """
         Exact log density of this truncated Normal convolved with per-value
         Gaussian measurement errors ``err`` (see
-        ``stream_membership.distributions.convolved``). Uses the same clipped
+        ``thalweg.distributions.convolved``). Uses the same clipped
         loc/scale as ``log_prob`` (including the NaN-guard margin above).
         """
         helper = self._make_helper_dist(x)

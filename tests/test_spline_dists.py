@@ -3,7 +3,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from stream_membership.distributions import (
+from thalweg.distributions import (
     DirichletSpline,
     NormalSpline,
     TruncatedNormalSpline,
@@ -102,7 +102,7 @@ def test_truncated_normal_convolved_matches_quadrature():
     from scipy.integrate import quad
     from scipy.stats import norm, truncnorm
 
-    from stream_membership.distributions import log_truncated_normal_convolved
+    from thalweg.distributions import log_truncated_normal_convolved
 
     mu, sig, err, lo, hi = 0.3, 0.7, 0.4, -1.0, 2.0
     for x in [-2.5, -1.0, 0.0, 1.5, 3.0]:

@@ -7,7 +7,7 @@ from jax.typing import ArrayLike
 from numpyro.distributions.constraints import Constraint
 from numpyro.distributions.transforms import Transform, biject_to
 
-from stream_membership.utils import slice_along_axis
+from thalweg.utils import slice_along_axis
 
 
 class ConcatenatedDistributions(dist.Distribution):

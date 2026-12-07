@@ -1,6 +1,6 @@
 import numpy as np
 
-from stream_membership.utils import get_coord_from_data_dict
+from thalweg.utils import get_coord_from_data_dict
 
 
 def test_get_coord_from_data_dict():

@@ -6,7 +6,7 @@ import numpyro
 import numpyro.distributions as dist
 import pytest
 
-from stream_membership.distributions.gmm import IndependentGMM
+from thalweg.distributions.gmm import IndependentGMM
 
 
 @pytest.mark.parametrize(

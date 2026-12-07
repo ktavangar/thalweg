@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 
 [project]
-name = "stream_membership"
+name = "thalweg"
 authors = [
   { name = "Adrian Price-Whelan", email = "adrianmpw@gmail.com" },
   { name = "Kiyan Tavangar" },
@@ -36,7 +36,9 @@ dependencies = [
 
 [tool.hatch]
 version.source = "vcs"
-build.hooks.vcs.version-file = "src/stream_membership/_version.py"
+build.hooks.vcs.version-file = "src/thalweg/_version.py"
+# stream_membership: compatibility alias for the old package name (old pickled fits, old code)
+build.targets.wheel.packages = ["src/thalweg", "src/stream_membership"]
 
 [tool.hatch.env.default]
 features = ["test"]

@@ -6,7 +6,7 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from stream_membership.distributions import (
+from thalweg.distributions import (
     SALPETER_BREAKS,
     SALPETER_SLOPES,
     IsochroneCMD,

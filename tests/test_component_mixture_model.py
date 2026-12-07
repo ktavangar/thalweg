@@ -23,9 +23,9 @@ from numpyro.handlers import seed, substitute, trace
 from numpyro.infer import SVI, Trace_ELBO
 from numpyro.infer.autoguide import AutoNormal
 
-from stream_membership import ModelComponent
-from stream_membership.distributions import IndependentGMM
-from stream_membership.model import ComponentMixtureModel
+from thalweg import ModelComponent
+from thalweg.distributions import IndependentGMM
+from thalweg.model import ComponentMixtureModel
 
 pytestmark = pytest.mark.filterwarnings(
     "ignore:Using `field\\(init=False\\)`:UserWarning"

@@ -74,7 +74,7 @@ def _log_imf(mass, slopes, breaks):
 
 
 class IsochroneCMD(dist.Distribution):
-    """
+    r"""
     Joint (magnitude1, magnitude2) density for a single-stellar-population
     (SSP) isochrone track, evaluated at a phi1-dependent apparent distance
     modulus -- following the stream CMD modeling approach of Starkman et al.
@@ -192,7 +192,7 @@ class IsochroneCMD(dist.Distribution):
         finite and smooth, but the penalty is steep, genuine, and
         normalizable, so the track cannot be slid away from the data.
     selection_function (optional)
-        A fixed (non-learned) :class:`~stream_membership.distributions.selection_function.MagLimSelectionFunction`
+        A fixed (non-learned) :class:`~thalweg.distributions.selection_function.MagLimSelectionFunction`
         (or any object exposing ``log_S(mag, phi1, phi2)`` plus
         ``phi1_nodes``/``phi2_nodes`` attributes), used to correct this
         term's density for survey incompleteness at faint magnitudes. This is

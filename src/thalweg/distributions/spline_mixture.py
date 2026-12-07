@@ -8,8 +8,8 @@ import numpyro.distributions as dist
 from jax.typing import ArrayLike
 from jax_cosmo.scipy.interpolate import InterpolatedUnivariateSpline
 
-from stream_membership.distributions import NormalSpline, TruncatedNormalSpline
-from stream_membership.distributions.normal_spline import _clip_preserve_gradients
+from thalweg.distributions import NormalSpline, TruncatedNormalSpline
+from thalweg.distributions.normal_spline import _clip_preserve_gradients
 
 
 
@@ -252,7 +252,7 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
     ) -> jax.Array:
         """Log density convolved with per-value Gaussian errors ``err``; the
         fitted component scales stay intrinsic widths. See
-        ``stream_membership.distributions.convolved``."""
+        ``thalweg.distributions.convolved``."""
         return jax.scipy.special.logsumexp(
             self.component_log_probs(value=value, x=x, err=err), axis=-1
         )

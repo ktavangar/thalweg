@@ -4,7 +4,7 @@ import numpyro.distributions as dist
 import pytest
 from jax_cosmo.scipy.interpolate import InterpolatedUnivariateSpline
 
-from stream_membership.distributions import (
+from thalweg.distributions import (
     Normal1DSplineMixture,
     TruncatedNormal1DSplineMixture,
 )
