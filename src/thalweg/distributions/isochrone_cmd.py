@@ -432,8 +432,30 @@ class IsochroneCMD(dist.Distribution):
         p2 = jnp.asarray(sf.phi2_nodes)
         dm_g = self._distmod(p1)  # (64,)
         mag = self._M_q[None, None, :] + dm_g[:, None, None]
-        s_grid = jnp.exp(sf.log_S(mag, p1[:, None, None], p2[None, :, None]))  # (64, n2, Q)
-        z = jnp.trapezoid(s_grid * self._w_q, self._M_q, axis=-1) / self._w_norm
+        hard = (getattr(sf, "hard_min", None), getattr(sf, "hard_max", None))
+        if hard == (None, None):
+            s_grid = jnp.exp(sf.log_S(mag, p1[:, None, None], p2[None, :, None]))  # (64, n2, Q)
+            z = jnp.trapezoid(s_grid * self._w_q, self._M_q, axis=-1) / self._w_norm
+        else:
+            # Selection function with hard apparent-magnitude limits (the sample's own
+            # cuts, hard_min < mag < hard_max) on top of a smooth completeness curve
+            # (sf.log_S_smooth). The step is integrated exactly: cumulative trapezoid
+            # of w * S_smooth on the M grid, read off at the limits by linear
+            # interpolation, so Z stays continuous in the distance modulus (a step
+            # inside the quadrature would make Z jump as dm moves across grid points).
+            s_grid = jnp.exp(sf.log_S_smooth(mag, p1[:, None, None], p2[None, :, None]))
+            f = s_grid * self._w_q
+            dM = jnp.diff(self._M_q)
+            cum = jnp.concatenate(
+                [jnp.zeros(f.shape[:-1] + (1,)), jnp.cumsum(0.5 * (f[..., 1:] + f[..., :-1]) * dM, axis=-1)],
+                axis=-1,
+            )  # (64, n2, Q)
+            lo = -jnp.inf if hard[0] is None else hard[0]
+            hi = jnp.inf if hard[1] is None else hard[1]
+            M_lo = jnp.clip(lo - dm_g, self._M_q[0], self._M_q[-1])  # (64,)
+            M_hi = jnp.clip(hi - dm_g, self._M_q[0], self._M_q[-1])
+            interp = jax.vmap(jax.vmap(jnp.interp, in_axes=(None, None, 0)), in_axes=(0, None, 0))
+            z = (interp(M_hi, self._M_q, cum) - interp(M_lo, self._M_q, cum)) / self._w_norm
         return _bilinear_interp(p1, p2, jnp.log(jnp.maximum(z, 1e-300)), x, phi2)
 
     def sample(
