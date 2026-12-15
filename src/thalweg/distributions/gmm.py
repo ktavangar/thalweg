@@ -1,3 +1,12 @@
+"""Gaussian mixture models with fixed component locations and diagonal scales.
+
+`IndependentGMM` is a multi-dimensional mixture of axis-aligned (optionally
+truncated) Normal components. It is used, for example, for the off-track
+"lattice" component, where a fixed grid of nodes in (phi1, phi2) carries
+free mixture weights. `ScalarTruncatedNormalGMM` is a vectorized scalar-event
+version of a 1D truncated-Normal mixture.
+"""
+
 import jax
 import jax.numpy as jnp
 import numpyro.distributions as dist
@@ -62,7 +71,15 @@ class _IndependentGMMSupport(dist.constraints.Constraint):
 
 
 class ScalarTruncatedNormalGMM(dist.Distribution):
-    """Vectorized scalar-event (``event_shape=()``) 1D truncated-Normal mixture.
+    r"""Vectorized scalar-event (``event_shape=()``) 1D truncated-Normal mixture.
+
+    The density is
+
+    .. math::
+
+        p(x) = \sum_{k=1}^{K} w_k \, \mathcal{N}_{[a, b]}(x \mid \mu_k, \sigma_k),
+
+    where :math:`\mathcal{N}_{[a, b]}` is a Normal truncated to ``[low, high]``.
 
     Exactly equivalent to ``dist.MixtureGeneral(mixing, [TruncatedNormal(loc[k],
     scale[k], low, high) for k in range(K)])``, but evaluated with a single
@@ -73,6 +90,25 @@ class ScalarTruncatedNormalGMM(dist.Distribution):
     `constraints.interval`, the same type `dist.TruncatedNormal` exposes, so it
     can be combined with sibling scalar distributions in an outer
     `dist.MixtureGeneral`.
+
+    Parameters
+    ----------
+    mixing_distribution : numpyro.distributions.CategoricalLogits
+        Categorical distribution over the ``K`` components. Its ``logits`` are
+        used to compute the mixture weights.
+    locs : array_like
+        Component means, shape ``(K,)``.
+    scales : array_like
+        Component standard deviations, shape ``(K,)``.
+    low, high : array_like, optional
+        Scalar truncation bounds shared by all components. ``None`` means
+        unbounded on that side.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
+
+    See Also
+    --------
+    IndependentGMM.to_scalar_mixture : Builds this from a 1D `IndependentGMM`.
     """
 
     def __init__(self, mixing_distribution, locs, scales, low=None, high=None,
@@ -87,10 +123,15 @@ class ScalarTruncatedNormalGMM(dist.Distribution):
 
     @property
     def mixing_distribution(self):
+        """numpyro.distributions.Distribution: The categorical mixing distribution."""
         return self._mixing_distribution
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``interval(low, high)``.
+
+        ``real`` if neither bound is set.
+        """
         if self.low is None and self.high is None:
             return dist.constraints.real
         low = -jnp.inf if self.low is None else self.low
@@ -106,6 +147,20 @@ class ScalarTruncatedNormalGMM(dist.Distribution):
         return dist.TruncatedNormal(self.locs, self.scales, **kwargs)
 
     def log_prob(self, value):
+        """Log density of the mixture.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate, any shape.
+
+        Returns
+        -------
+        jax.Array
+            Log density, same shape as ``value``. Values outside
+            ``[low, high]`` get a large negative finite value (``-1e10``)
+            rather than ``-inf``, which keeps gradients finite.
+        """
         value = jnp.asarray(value)
         v = value[..., None]  # (..., 1) against K components
         low = -jnp.inf if self.low is None else jnp.asarray(self.low)
@@ -121,6 +176,20 @@ class ScalarTruncatedNormalGMM(dist.Distribution):
         )
 
     def sample(self, key, sample_shape=()):
+        """Draw samples from the mixture.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Shape of the returned samples.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``sample_shape``.
+        """
         key_z, key_x = jax.random.split(key)
         z = self.mixing_distribution.sample(key_z, sample_shape)
         kwargs = {}
@@ -132,6 +201,41 @@ class ScalarTruncatedNormalGMM(dist.Distribution):
 
 
 class IndependentGMM(dist.MixtureSameFamily):
+    r"""A mixture of axis-aligned (diagonal) truncated Normals in D dimensions.
+
+    The density of a D-dimensional value :math:`\boldsymbol{x}` is
+
+    .. math::
+
+        p(\boldsymbol{x}) = \sum_{k=1}^{K} w_k \prod_{d=1}^{D}
+            \mathcal{N}_{[a_d, b_d]}(x_d \mid \mu_{dk}, \sigma_{dk}),
+
+    so the components have no covariance between dimensions, but each
+    dimension can have its own scale. Component locations are usually fixed
+    (e.g. a lattice of nodes) and only the weights :math:`w_k` (and possibly
+    the scales) are fit.
+
+    Parameters
+    ----------
+    mixing_distribution : numpyro.distributions.CategoricalLogits or CategoricalProbs
+        Distribution over the ``K`` mixture components.
+    locs : array_like
+        Component means, shape ``(D, K)``.
+    scales : array_like
+        Component standard deviations, shape ``(D, K)``.
+    low, high : array_like, optional
+        Lower/upper bounds for each dimension: a scalar, or shape ``(D, 1)``
+        so they broadcast against ``locs``. ``None`` means unbounded.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
+
+    Notes
+    -----
+    The distribution has ``batch_shape=()`` and ``event_shape=(D,)``. Values
+    outside the bounds are given a large negative finite log density
+    (``-1e10``) instead of ``-inf`` so that gradients stay finite during SVI.
+    """
+
     def __init__(
         self,
         mixing_distribution: dist.CategoricalLogits | dist.CategoricalProbs,
@@ -142,29 +246,6 @@ class IndependentGMM(dist.MixtureSameFamily):
         *,
         validate_args=True,
     ):
-        """
-        A Gaussian Mixture Model where the components are fixed to their input locations
-        and there are no covariances (but each dimension can have different scales /
-        standard deviations).
-
-        Parameters
-        ----------
-        mixing_distribution
-            Distribution over the mixture components.
-        locs
-            Array of means for each component. This should have shape (D, K) where D is
-            the dimensionality of the data and K is the number of mixture components.
-        scales
-            Array of standard deviations for each component. This should have shape (D,
-            K) where D is the dimensionality of the data and K is the number of mixture
-            components.
-        low
-            Lower bounds for each dimension. This should either be a scalar or have
-            shape (D,) where D is the dimensionality of the data.
-        high
-            Upper bounds for each dimension. This should either be a scalar or have
-            shape (D,) where D is the dimensionality of the data.
-        """
         # K = mixture components, D = dimensions
         # - event_shape is the dimensionality of the data - number of dependent
         #   coordinates, i.e., "D" in the below
@@ -233,10 +314,16 @@ class IndependentGMM(dist.MixtureSameFamily):
 
     @property
     def mixture_dim(self):
+        """int: The axis of the component log-probabilities that indexes components."""
         return -1
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: Per-dimension bounds.
+
+        The constraint checks ``low <= x <= high`` in every dimension and
+        reduces over the last (D) axis.
+        """
         # NOTE: this used to just forward `self.component_distribution.support`
         # (the underlying `TruncatedNormal`'s `Interval` constraint), but that
         # constraint's `low`/`high` are shaped (D, 1) -- broadcastable against
@@ -285,6 +372,26 @@ class IndependentGMM(dist.MixtureSameFamily):
         return _IndependentGMMSupport(low, high)
 
     def component_log_probs(self, value: ArrayLike) -> jax.Array:
+        """Per-dimension, per-component log densities.
+
+        Parameters
+        ----------
+        value : array_like
+            Values with shape ``(..., D)``. For ``D = 1`` a shape ``(...,)``
+            array is also accepted.
+
+        Returns
+        -------
+        jax.Array
+            Shape ``(..., D, K)``: the log density of each dimension under
+            each component, not yet weighted or summed. Out-of-bounds
+            entries are ``-1e10``.
+
+        Raises
+        ------
+        ValueError
+            If the last axis of ``value`` does not have length ``D``.
+        """
         value = jnp.array(value)
         value = jnp.atleast_2d(value.T).T
 
@@ -353,7 +460,7 @@ class IndependentGMM(dist.MixtureSameFamily):
         )
 
     def marginal(self, axis: int) -> "IndependentGMM":
-        """The exact 1D marginal `IndependentGMM` along one axis.
+        """Return the exact 1D marginal `IndependentGMM` along one axis.
 
         This is mathematically exact -- not an approximation -- because
         `IndependentGMM`'s components are diagonal (no cross-axis
@@ -371,6 +478,16 @@ class IndependentGMM(dist.MixtureSameFamily):
         -- each coordinate's own per-component mixture likelihood term still
         needs a single-axis distribution to combine with its siblings, so
         the joint component's contribution is this exact marginal instead.
+
+        Parameters
+        ----------
+        axis : int
+            Index of the dimension to keep.
+
+        Returns
+        -------
+        IndependentGMM
+            A ``D = 1`` mixture with the same mixing weights.
         """
         low = None if self._low is None else jnp.asarray(self._low)[axis : axis + 1]
         high = None if self._high is None else jnp.asarray(self._high)[axis : axis + 1]
@@ -384,7 +501,7 @@ class IndependentGMM(dist.MixtureSameFamily):
         )
 
     def to_scalar_mixture(self, vectorized: bool = True):
-        """A scalar-event (`event_shape=()`) distribution equal to this D=1 `IndependentGMM`.
+        """Return a scalar-event (``event_shape=()``) copy of this D=1 mixture.
 
         `IndependentGMM` always has `event_shape=(self._D,)`, so even a D=1
         instance (e.g. one returned by `marginal(axis)`) has `event_shape=(1,)`,
@@ -413,6 +530,22 @@ class IndependentGMM(dist.MixtureSameFamily):
         vectorized computation (graph size independent of K). With
         ``vectorized=False`` it returns the original `dist.MixtureGeneral` of K
         separate `TruncatedNormal` objects (compile time grows with K).
+
+        Parameters
+        ----------
+        vectorized : bool, optional
+            Return a `ScalarTruncatedNormalGMM` (default) instead of a
+            `numpyro.distributions.MixtureGeneral`.
+
+        Returns
+        -------
+        ScalarTruncatedNormalGMM or numpyro.distributions.MixtureGeneral
+            The equivalent scalar-event distribution.
+
+        Raises
+        ------
+        ValueError
+            If ``D != 1``.
         """
         if self._D != 1:
             msg = (
@@ -453,6 +586,18 @@ class IndependentGMM(dist.MixtureSameFamily):
         return dist.MixtureGeneral(self.mixing_distribution, component_distributions)
 
     def log_prob(self, value: ArrayLike) -> jax.Array:
+        """Log density of the mixture.
+
+        Parameters
+        ----------
+        value : array_like
+            Values with shape ``(..., D)``.
+
+        Returns
+        -------
+        jax.Array
+            Log density with shape ``(...)``.
+        """
         comp_lp = self.component_log_probs(value)
         return logsumexp(
             jax.nn.log_softmax(self.mixing_distribution.logits)
@@ -463,6 +608,20 @@ class IndependentGMM(dist.MixtureSameFamily):
     def component_sample(
         self, key: jax.Array, sample_shape: tuple = ()
     ) -> jax.Array:
+        """Draw one sample from every component.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+
+        Returns
+        -------
+        jax.Array
+            Shape ``(*sample_shape, D, K)``.
+        """
         return self.component_distribution.sample(
             key,
             sample_shape=sample_shape,  # + self.event_shape

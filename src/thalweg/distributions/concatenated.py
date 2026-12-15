@@ -1,3 +1,13 @@
+"""Glue independent distributions together into one multi-dimensional distribution.
+
+`ConcatenatedDistributions` treats a list of independent distributions as one
+distribution whose event is the concatenation of their events. The matching
+`ConcatenatedConstraints` (its support) and `ConcatenatedTransforms` (the
+bijection to that support, registered with numpyro's ``biject_to``) let
+numpyro handle it like any other distribution, for example in an
+`~numpyro.infer.autoguide` or when it is the prior of a parameter.
+"""
+
 __all__ = ["ConcatenatedDistributions"]
 
 import jax
@@ -11,8 +21,30 @@ from thalweg.utils import slice_along_axis
 
 
 class ConcatenatedDistributions(dist.Distribution):
+    r"""A product of independent distributions with a concatenated event.
+
+    For component distributions :math:`p_1, \dots, p_M` with event sizes
+    :math:`n_1, \dots, n_M`, a value :math:`\boldsymbol{x}` of length
+    :math:`\sum_m n_m` is split into consecutive blocks and
+
+    .. math::
+
+        \ln p(\boldsymbol{x}) = \sum_{m=1}^{M} \ln p_m(\boldsymbol{x}_m).
+
+    Parameters
+    ----------
+    dists : list of numpyro.distributions.Distribution
+        The component distributions. A scalar-event distribution takes one
+        slot; a distribution with ``event_shape=(n,)`` takes ``n`` slots.
+
+    Notes
+    -----
+    The batch shape is the broadcast of the components' batch shapes.
+    Conditional data (e.g. the ``x`` of a spline distribution) is not
+    passed through; it must already be stored in each component.
+    """
+
     def __init__(self, dists: list[dist.Distribution]) -> None:
-        """Make a single multi-dimensional distribution from a list of distributions."""
 
         self._dists = dists
 
@@ -32,12 +64,25 @@ class ConcatenatedDistributions(dist.Distribution):
 
     @property
     def support(self):
+        """ConcatenatedConstraints: The concatenation of the components' supports."""
         return self._support
 
     def component_log_probs(self, value: ArrayLike) -> jax.Array:
         """Compute the log probability of each component distribution.
 
-        TODO: this currently ignores the conditional data needs. Do we need it, though?
+        Parameters
+        ----------
+        value : array_like
+            Values with shape ``(..., sum(sizes))``.
+
+        Returns
+        -------
+        jax.Array
+            Shape ``(..., M)``: one log probability per component distribution.
+
+        Notes
+        -----
+        This ignores conditional data (see the class notes).
         """
         value = jnp.asarray(value)
 
@@ -57,7 +102,18 @@ class ConcatenatedDistributions(dist.Distribution):
         return jnp.concatenate(lps, axis=-1)
 
     def log_prob(self, value: ArrayLike) -> jax.Array:
-        """Compute the log probability of the concatenated distribution."""
+        """Compute the log probability of the concatenated distribution.
+
+        Parameters
+        ----------
+        value : array_like
+            Values with shape ``(..., sum(sizes))``.
+
+        Returns
+        -------
+        jax.Array
+            The sum of the component log probabilities, shape ``(...)``.
+        """
         return jnp.sum(self.component_log_probs(value), axis=-1)
 
     def sample(
@@ -67,11 +123,25 @@ class ConcatenatedDistributions(dist.Distribution):
     ) -> jax.Array:
         """Sample from the concatenated distribution.
 
-        Note: Unlike in numpyro, not passing in a `sample_shape` may result in returning
-        more than one sample. If one of the component distributions has a batch shape,
-        this will result in a batch of samples. For example, if using any of the spline
-        conditional distributions (e.g., `NormalSpline`), the returned sample shape will
-        correspond to the shape of `x` in the spline conditional distribution.
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *batch_shape, sum(sizes))``.
+
+        Notes
+        -----
+        Unlike in numpyro, not passing in a ``sample_shape`` may return more
+        than one sample. If one of the component distributions has a batch
+        shape, this returns a batch of samples. For example, with any of the
+        spline conditional distributions (e.g., `NormalSpline`), the returned
+        sample shape follows the shape of ``x`` in that distribution.
         """
         keys = jax.random.split(key, len(self._dists))
 
@@ -94,12 +164,24 @@ class ConcatenatedDistributions(dist.Distribution):
 
 
 class ConcatenatedConstraints(Constraint):
+    """A concatenation of independent constraints along the last axis.
+
+    This is the support of a `ConcatenatedDistributions`. A value satisfies
+    the constraint if every block satisfies its own constraint.
+
+    Parameters
+    ----------
+    constraints : list of numpyro.distributions.constraints.Constraint
+        One constraint per block.
+    sizes : list of int, optional
+        Length of each block along the last axis.
+    """
+
     def __init__(
         self,
         constraints: list[Constraint],
         sizes: list[int] | None = None,
     ):
-        """Represents a concatenation of independent constraints."""
         self.constraints = constraints
 
         # validate event dims are the same
@@ -110,6 +192,7 @@ class ConcatenatedConstraints(Constraint):
 
     @property
     def event_dim(self):
+        """int: Always ``-1``; blocks are laid out along the last axis."""
         # # We just grab the first constraint, because all event dims should be the same
         # return self.constraints[0].event_dim
 
@@ -117,6 +200,18 @@ class ConcatenatedConstraints(Constraint):
         return -1
 
     def __call__(self, value):
+        """Check every block of ``value`` against its constraint.
+
+        Parameters
+        ----------
+        value : jax.Array
+            Values with shape ``(..., sum(sizes))``.
+
+        Returns
+        -------
+        jax.Array
+            Boolean array with shape ``(...)``.
+        """
         assert value.shape[self.event_dim] == sum(self.sizes)
 
         # Same shape-normalization issue as `ConcatenatedTransforms.
@@ -149,6 +244,7 @@ class ConcatenatedConstraints(Constraint):
         return f"{self.__class__.__name__[1:]}({len(self.constraints)} constraints"
 
     def feasible_like(self, prototype):
+        """Return a feasible value for each constraint, stacked on the last axis."""
         return jnp.stack(
             [constraint.feasible_like(prototype) for constraint in self.constraints], -1
         )
@@ -167,22 +263,29 @@ class ConcatenatedConstraints(Constraint):
 
 
 class ConcatenatedTransforms(Transform):
+    """Apply a different numpyro transform to each block of a concatenated array.
+
+    This is the bijection from unconstrained space to a
+    `ConcatenatedConstraints` support. It is registered with
+    ``numpyro.distributions.transforms.biject_to``.
+
+    Parameters
+    ----------
+    transforms : list of numpyro.distributions.transforms.Transform
+        The transforms to concatenate, one per block.
+    axis : int, optional
+        The axis to concatenate over.
+    sizes : list of int, optional
+        Length of each block along the concatenating axis. Defaults to 1 for
+        every block.
+    """
+
     def __init__(
         self,
         transforms: list[Transform],
         axis: int = 0,
         sizes: list[int] | None = None,
     ) -> None:
-        """
-        Parameters
-        ----------
-        transforms
-            A list of numpyro transform instances to concatenate.
-        axis
-            The axis to concatenate over.
-        sizes (optional)
-            A list of sizes of input values along the concatenating axis.
-        """
         self.transforms = transforms
         for t in self.transforms:
             assert isinstance(t, Transform)
@@ -193,6 +296,7 @@ class ConcatenatedTransforms(Transform):
 
     @property
     def size(self) -> int:
+        """int: Total length along the concatenating axis."""
         return sum(self.sizes)
 
     def _iter_transforms(self):
@@ -202,6 +306,7 @@ class ConcatenatedTransforms(Transform):
             i += size
 
     def __call__(self, x: jax.Array) -> jax.Array:
+        """Apply each transform to its block of ``x`` and concatenate the results."""
         assert x.shape[self.axis] == self.size
 
         vals = []
@@ -224,6 +329,20 @@ class ConcatenatedTransforms(Transform):
         )
 
     def log_abs_det_jacobian(self, x, y, intermediates=None):
+        """Log absolute Jacobian determinant, one entry per block.
+
+        Parameters
+        ----------
+        x, y : jax.Array
+            Input and output of the transform, shape ``(..., size)``.
+        intermediates : optional
+            Passed on to each block's transform.
+
+        Returns
+        -------
+        jax.Array
+            Shape ``(..., n_blocks)``.
+        """
         # As in `ConcatenatedDistributions.component_log_probs`, we want
         # exactly one scalar jacobian contribution per *coordinate* (not per
         # underlying array element), regardless of that coordinate's own

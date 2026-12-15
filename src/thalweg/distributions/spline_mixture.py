@@ -1,3 +1,10 @@
+"""Mixtures of Normal distributions whose parameters are splines in another coordinate.
+
+These describe a 1D coordinate (e.g. a background's phi2 or proper motion
+distribution) whose shape changes smoothly along ``x`` (e.g. phi1), with
+several components that can have different widths.
+"""
+
 __all__ = ["Normal1DSplineMixture", "TruncatedNormal1DSplineMixture"]
 
 from typing import Any
@@ -14,6 +21,67 @@ from thalweg.distributions.normal_spline import _clip_preserve_gradients
 
 
 class Normal1DSplineMixture(dist.MixtureGeneral):
+    r"""A mixture of Normals whose locs, scales (and optionally weights) are splines.
+
+    .. math::
+
+        p(y \mid x) = \sum_{k=1}^{K} w_k(x)\,
+            \mathcal{N}\big(y \mid \mu_k(x), \sigma_k(x)\big).
+
+    Each component is a `NormalSpline`. The weights are either fixed
+    (``mixing_distribution``) or themselves splines in ``x``
+    (``mixing_vals``: per-knot logits, interpolated then softmaxed).
+
+    Parameters
+    ----------
+    mixing_distribution : numpyro.distributions.CategoricalProbs or CategoricalLogits, optional
+        A fixed (not x-dependent) mixing distribution over components, e.g.
+        ``dist.Categorical(probs=...)``. Exactly one of
+        ``mixing_distribution`` or ``mixing_vals`` must be provided.
+    loc_vals : array_like
+        Loc values at the knots, shape ``(n_components, n_knots)`` (or
+        broadcastable to it).
+    scale_vals : array_like
+        Scale values at the knots, shape ``(n_components, n_knots)`` (or
+        broadcastable to it). See ``ordered_scales``.
+    knots : array_like
+        Spline knot locations, shape ``(n_knots,)``.
+    x : array_like
+        Values at which to evaluate the splines.
+    mixing_vals : array_like, optional
+        Per-knot mixing logits, shape ``(n_components, n_mixing_knots)``. If
+        provided, the mixing weights are spline-interpolated (and softmaxed)
+        at ``x``, the same way ``loc_vals``/``scale_vals`` become per-x loc
+        and scale values. This makes the weights vary smoothly with ``x``
+        (e.g. phi1) instead of being fixed for the whole dataset.
+    mixing_knots : array_like, optional
+        Knot locations for the mixing-weight splines. Defaults to ``knots``.
+    spline_k : int or dict, optional
+        Degree of the splines. Either one integer for the loc, scale and
+        mixing splines, or a dict with keys ``"loc"``, ``"scale"``,
+        ``"mixing"``.
+    clip_locs, clip_scales : tuple of (float or None, float or None), optional
+        Straight-through clipping bounds for the evaluated loc and scale (see
+        `NormalSpline`).
+    clip_mixing_logits : tuple of (float or None, float or None), optional
+        Straight-through clipping bounds for the interpolated mixing logits.
+        Only used with ``mixing_vals``.
+    ordered_scales : bool, optional
+        If ``True`` (default), ``scale_vals`` are increments added in
+        quadrature, :math:`\sigma_k = \sqrt{\sum_{i \le k} s_i^2}`, so the
+        component scales are non-decreasing in component index at every knot.
+        This removes the label-switching degeneracy. If ``False``,
+        ``scale_vals`` are the component scales themselves.
+    validate_args : bool, optional
+        If true, check the array shapes.
+
+    Raises
+    ------
+    ValueError
+        If both or neither of ``mixing_distribution`` and ``mixing_vals`` are
+        given, or (with ``validate_args``) if the shapes are inconsistent.
+    """
+
     def __init__(
         self,
         mixing_distribution: dist.CategoricalProbs | dist.CategoricalLogits | None = None,
@@ -30,38 +98,6 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
         ordered_scales: bool = True,
         validate_args=None,
     ) -> None:
-        """
-        Represents a mixture of Normal distributions where the parameters are controlled
-        by splines that are evaluated at some other parameter values x.
-
-        Parameters
-        ----------
-
-        x
-            Array of x values at which to evaluate the splines.
-        mixing_distribution (optional)
-            A fixed (not x-dependent) mixing distribution over components, e.g.
-            ``dist.Categorical(probs=...)``. Exactly one of ``mixing_distribution`` or
-            ``mixing_vals`` must be provided.
-        mixing_vals (optional)
-            Array of shape ``(n_components, n_mixing_knots)`` giving per-knot mixing
-            logits for each component. If provided, the mixing weights are
-            deterministically spline-interpolated (and softmaxed) at ``x``, exactly the
-            way ``loc_vals``/``scale_vals`` are turned into per-x ``loc``/``scale``
-            values -- i.e. this makes the mixing weights vary smoothly with ``x`` (e.g.
-            phi1) instead of being fixed for the whole dataset. Exactly one of
-            ``mixing_distribution`` or ``mixing_vals`` must be provided.
-        mixing_knots (optional)
-            Array of spline knot locations for the mixing-weight spline. Defaults to
-            ``knots`` (the same knots used for loc/scale) if not given.
-        spline_k
-            Degree of the spline. Can be a single integer, applied to loc, scale, and
-            mixing splines, or a dict with keys "loc", "scale", "mixing".
-        clip_mixing_logits (optional)
-            Bounds to clip the interpolated mixing logits into, using the same
-            straight-through-gradient trick as ``clip_locs``/``clip_scales``. Only used
-            when ``mixing_vals`` is provided.
-        """
         # Should have shape (n_knots, )
         self.knots = jnp.array(knots)
         self._n_knots = len(self.knots)
@@ -175,12 +211,13 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
     def _make_mixing_distribution(
         self, x: ArrayLike | None = None
     ) -> dist.CategoricalProbs | dist.CategoricalLogits:
-        """
-        Returns the mixing distribution to use for a given x. If mixing_vals was not
-        provided at construction, this just returns the fixed mixing_distribution
-        (independent of x). Otherwise, the per-component mixing splines are evaluated
-        at x and turned into a (batched) CategoricalLogits distribution -- this is what
-        makes the mixing weights vary with x (e.g. phi1).
+        """Return the mixing distribution to use for a given x.
+
+        If mixing_vals was not provided at construction, this just returns the
+        fixed mixing_distribution (independent of x). Otherwise, the
+        per-component mixing splines are evaluated at x and turned into a
+        (batched) CategoricalLogits distribution -- this is what makes the
+        mixing weights vary with x (e.g. phi1).
         """
         x = self.x if x is None else x
         if self.mixing_vals is None:
@@ -204,6 +241,22 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
         sample_shape: tuple = (),
         x: ArrayLike | None = None,
     ) -> jax.Array:
+        """Draw one sample from every component.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+
+        Returns
+        -------
+        jax.Array
+            Samples with a trailing axis of length ``n_components``.
+        """
         components = self._make_components(x)
         keys = jax.random.split(key, self._n_components)
         samples = [
@@ -217,6 +270,24 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
         x: ArrayLike | None = None,
         err: ArrayLike | None = None,
     ) -> jax.Array:
+        """Weighted log density of each component.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+        err : array_like, optional
+            Per-value Gaussian measurement errors. If given, each component
+            is convolved with ``N(0, err)``.
+
+        Returns
+        -------
+        jax.Array
+            ``ln w_k(x) + ln p_k(value | x)``, with a trailing axis of length
+            ``n_components``.
+        """
         value = jnp.array(value)
         mixing_distribution = self._make_mixing_distribution(x)
         if err is not None:
@@ -244,21 +315,68 @@ class Normal1DSplineMixture(dist.MixtureGeneral):
                  value: ArrayLike,
                  x: ArrayLike | None = None,
             ) -> jax.Array | Any:
+        """Log density of the mixture.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
+        """
         log_prob = jax.scipy.special.logsumexp(self.component_log_probs(value=value, x=x), axis=-1)
         return log_prob
 
     def log_prob_convolved(
         self, value: ArrayLike, err: ArrayLike, x: ArrayLike | None = None
     ) -> jax.Array:
-        """Log density convolved with per-value Gaussian errors ``err``; the
-        fitted component scales stay intrinsic widths. See
-        ``thalweg.distributions.convolved``."""
+        """Log density convolved with per-value Gaussian errors ``err``.
+
+        The fitted component scales stay intrinsic widths. See
+        `thalweg.distributions.convolved`.
+
+        Parameters
+        ----------
+        value : array_like
+            Observed values.
+        err : array_like
+            Gaussian measurement uncertainty of each value.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
+        """
         return jax.scipy.special.logsumexp(
             self.component_log_probs(value=value, x=x, err=err), axis=-1
         )
 
 
 class TruncatedNormal1DSplineMixture(Normal1DSplineMixture):
+    """A `Normal1DSplineMixture` whose components are truncated to ``[low, high]``.
+
+    Each component is a `TruncatedNormalSpline`. Parameters are as for
+    `Normal1DSplineMixture`, plus:
+
+    Parameters
+    ----------
+    low, high : float, optional
+        Truncation bounds. With ``validate_args``, at least one must be set
+        (otherwise use `Normal1DSplineMixture`).
+
+    Other Parameters
+    ----------------
+    mixing_distribution, loc_vals, scale_vals, knots, x, mixing_vals, mixing_knots, spline_k, clip_locs, clip_scales, clip_mixing_logits, ordered_scales, validate_args
+        See `Normal1DSplineMixture`.
+    """
+
     def __init__(
         self,
         mixing_distribution: dist.CategoricalProbs | dist.CategoricalLogits | None = None,
@@ -277,28 +395,6 @@ class TruncatedNormal1DSplineMixture(Normal1DSplineMixture):
         ordered_scales: bool = True,
         validate_args=None,
     ) -> None:
-        """
-        Represents a mixture of Normal distributions where the parameters are controlled
-        by splines that are evaluated at some other parameter values x.
-
-        Parameters
-        ----------
-
-        x
-            Array of x values at which to evaluate the splines.
-        mixing_vals (optional)
-            See ``Normal1DSplineMixture`` -- if provided (instead of
-            ``mixing_distribution``), the mixing weights are a smooth spline function of
-            x rather than fixed.
-        spline_k
-            Degree of the spline.
-        ordered_scales
-            See ``Normal1DSplineMixture`` -- if True (the default), scale_vals is
-            treated as quadrature increments so the reconstructed scale is forced
-            non-decreasing in component index at every knot. Set to False to use
-            scale_vals directly as the actual per-component scale, with components
-            identified by loc instead.
-        """
         self.low = low
         self.high = high
         if validate_args and (self.low is None and self.high is None):
@@ -323,6 +419,7 @@ class TruncatedNormal1DSplineMixture(Normal1DSplineMixture):
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``[low, high]``."""
         if self.low is None and self.high is None:
             return dist.constraints.real
         elif self.low is None:
@@ -352,6 +449,26 @@ class TruncatedNormal1DSplineMixture(Normal1DSplineMixture):
     def component_log_probs(
         self, value: ArrayLike, x: ArrayLike | None = None, err: ArrayLike | None = None
     ) -> jax.Array:
+        """Weighted log density of each component.
+
+        Without ``err``, values outside ``[low, high]`` get ``-inf``. With
+        ``err`` no mask is applied, since a measurement error can scatter a
+        value across a bound.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+        err : array_like, optional
+            Per-value Gaussian measurement errors.
+
+        Returns
+        -------
+        jax.Array
+            Trailing axis of length ``n_components``.
+        """
         x = x if x is not None else self.x
         value = jnp.asarray(value)
 

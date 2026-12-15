@@ -5,3 +5,6 @@ docutils.conf
 *.aux
 *.html
 *.tex
+_build/
+api/generated/
+jupyter_execute/

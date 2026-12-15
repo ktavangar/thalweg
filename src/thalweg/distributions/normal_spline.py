@@ -1,3 +1,10 @@
+"""Normal and truncated-Normal distributions with spline-controlled parameters.
+
+These are conditional distributions: the mean and width are smooth functions
+of another coordinate ``x`` (usually phi1), so they can describe, for example,
+how a stream's track in phi2 or proper motion changes along the stream.
+"""
+
 __all__ = ["NormalSpline", "TruncatedNormalSpline"]
 
 from typing import Any
@@ -17,6 +24,42 @@ def _clip_preserve_gradients(x, min_, max_):
 
 
 class NormalSpline(dist.Distribution):
+    r"""A Normal distribution whose loc and scale are splines in another coordinate.
+
+    .. math::
+
+        p(y \mid x) = \mathcal{N}\big(y \mid \mu(x), \sigma(x)\big),
+
+    where :math:`\mu(x)` and :math:`\sigma(x)` are interpolating splines
+    through the values ``loc_vals`` and ``scale_vals`` at ``knots``. The
+    distribution is conditional on ``x``: its batch shape is ``x.shape``.
+
+    Parameters
+    ----------
+    loc_vals : array_like
+        Loc values at the knot locations, shape ``(n_knots,)``. A scalar gives
+        a constant loc.
+    scale_vals : array_like
+        Scale (standard deviation) values at the knot locations, shape
+        ``(n_knots,)``. A scalar gives a constant scale.
+    knots : array_like
+        Spline knot locations, shape ``(n_knots,)``.
+    x : array_like
+        Values at which to evaluate the splines (e.g. the phi1 of each star).
+    spline_k : int or dict, optional
+        Degree of the spline. Either one integer, or a dict with keys
+        ``"loc"`` and ``"scale"`` giving the degree of each spline.
+    clip_locs, clip_scales : tuple of (float or None, float or None), optional
+        ``(min, max)`` bounds that the evaluated loc and scale splines are
+        clipped into. The clip is "straight-through": the forward value is
+        clipped but gradients pass as if it were not.
+
+    Notes
+    -----
+    The loc spline uses ``endpoints="not-a-knot"``; the scale spline uses the
+    ``jax_cosmo`` default end conditions.
+    """
+
     support = dist.constraints.real
 
     def __init__(
@@ -29,26 +72,6 @@ class NormalSpline(dist.Distribution):
         clip_locs: tuple[float | None, float | None] = (None, None),
         clip_scales: tuple[float | None, float | None] = (None, None),
     ) -> None:
-        """
-        Represents a Normal distribution where the loc and (log)scale parameters are
-        controlled by splines that are evaluated at some other parameter values x. In
-        other words, this distribution is conditional on x.
-
-        Parameters
-        ----------
-        loc_vals
-            Array of loc values at the knot locations.
-        scale_vals
-            Array of scale values at the knot locations.
-        knots
-            Array of spline knot locations.
-        x
-            Array of x values at which to evaluate the splines.
-        spline_k (optional)
-            Degree of the spline. Can be a single integer or a dictionary with keys
-            "loc" and "scale" specifying the degrees of the loc and scale splines
-            respectively.
-        """
         x = jnp.asarray(x)
         super().__init__(batch_shape=x.shape, event_shape=())
 
@@ -97,33 +120,41 @@ class NormalSpline(dist.Distribution):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws samples from the distribution.
+        """Draw samples from the distribution.
 
         Parameters
         ----------
-        key
-            JAX random number generator key.
-        sample_shape
-            Shape of the sample.
-        x
-            Array of x values at which to evaluate the splines. If not provided, the
-            x values provided at initialization will be used.
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Values at which to evaluate the splines. If not provided, the
+            ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *x.shape)``.
         """
         helper = self._make_helper_dist(x)
         return helper.sample(key=key, sample_shape=sample_shape)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
-        """
-        Evaluates the log probability density for a batch of samples given by value.
+        """Evaluate the log probability density.
 
         Parameters
         ----------
-        value
-            Array of samples to evaluate the log probability for.
-        x
-            Array of x values at which to evaluate the splines. If not provided, the
-            x values provided at initialization will be used.
+        value : array_like
+            Values to evaluate, broadcastable against ``x``.
+        x : array_like, optional
+            Values at which to evaluate the splines. If not provided, the
+            ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         helper = self._make_helper_dist(x)
         return helper.log_prob(value)
@@ -131,18 +162,64 @@ class NormalSpline(dist.Distribution):
     def log_prob_convolved(
         self, value: ArrayLike, err: ArrayLike, x: ArrayLike | None = None
     ) -> jax.Array:
-        """
-        Log density of this distribution convolved with per-value Gaussian
-        measurement errors ``err``, i.e. ``Normal(loc(x), sqrt(scale(x)**2 +
-        err**2))``. The spline ``scale`` stays the intrinsic width. Used by the
-        model in place of per-star ``:modeldata`` latents; see
-        ``thalweg.distributions.convolved``.
+        """Log density convolved with per-value Gaussian measurement errors.
+
+        This is ``Normal(loc(x), sqrt(scale(x)**2 + err**2))``. The spline
+        ``scale`` stays the intrinsic width. The model uses this in place of
+        per-star ``:modeldata`` latents; see `thalweg.distributions.convolved`.
+
+        Parameters
+        ----------
+        value : array_like
+            Observed values.
+        err : array_like
+            Gaussian measurement uncertainty of each value.
+        x : array_like, optional
+            Values at which to evaluate the splines. If not provided, the
+            ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         helper = self._make_helper_dist(x)
         return log_normal_convolved(value, helper.loc, helper.scale, err)
 
 
 class TruncatedNormalSpline(NormalSpline):
+    """A truncated Normal whose loc and scale are splines in another coordinate.
+
+    Like `NormalSpline`, but truncated to ``[low, high]``.
+
+    Parameters
+    ----------
+    loc_vals : array_like
+        Loc values at the knot locations.
+    scale_vals : array_like
+        Scale (standard deviation) values at the knot locations.
+    knots : array_like
+        Spline knot locations.
+    x : array_like
+        Values at which to evaluate the splines.
+    low, high : float, optional
+        Truncation bounds. ``None`` means unbounded on that side.
+    spline_k : int or dict, optional
+        Degree of the spline. Either one integer, or a dict with keys
+        ``"loc"`` and ``"scale"``.
+    clip_locs, clip_scales : tuple of (float or None, float or None), optional
+        Straight-through clipping bounds for the evaluated loc and scale (see
+        `NormalSpline`).
+
+    Notes
+    -----
+    When both bounds are set, the evaluated loc is additionally clipped
+    (straight-through) into ``[low - 3 scale, high + 3 scale]``. Far outside
+    the window the truncated-Normal normalization underflows to zero and
+    produces infinite log densities and NaN gradients; within this margin it
+    is safe.
+    """
+
     def __init__(
         self,
         loc_vals: ArrayLike,
@@ -155,30 +232,6 @@ class TruncatedNormalSpline(NormalSpline):
         clip_locs: tuple[float | None, float | None] = (None, None),
         clip_scales: tuple[float | None, float | None] = (None, None),
     ) -> None:
-        """
-        Represents a truncated Normal distribution where the loc and (log)scale
-        parameters are controlled by splines that are evaluated at some other parameter
-        values x. In other words, this distribution is conditional on x.
-
-        Parameters
-        ----------
-        loc_vals
-            Array of loc values at the knot locations.
-        scale_vals
-            Array of log scale values at the knot locations.
-        knots
-            Array of spline knot locations.
-        x
-            Array of x values at which to evaluate the splines.
-        low (optional)
-            Lower bound of the distribution.
-        high (optional)
-            Upper bound of the distribution.
-        spline_k (optional)
-            Degree of the spline. Can be a single integer or a dictionary with keys
-            "loc" and "scale" specifying the degrees of the loc and scale splines
-            respectively.
-        """
         super().__init__(
             loc_vals=loc_vals,
             scale_vals=scale_vals,
@@ -275,11 +328,24 @@ class TruncatedNormalSpline(NormalSpline):
     def log_prob_convolved(
         self, value: ArrayLike, err: ArrayLike, x: ArrayLike | None = None
     ) -> jax.Array:
-        """
-        Exact log density of this truncated Normal convolved with per-value
-        Gaussian measurement errors ``err`` (see
-        ``thalweg.distributions.convolved``). Uses the same clipped
-        loc/scale as ``log_prob`` (including the NaN-guard margin above).
+        """Exact log density convolved with per-value Gaussian measurement errors.
+
+        See `thalweg.distributions.convolved`. Uses the same clipped loc and
+        scale as `log_prob` (including the NaN-guard margin).
+
+        Parameters
+        ----------
+        value : array_like
+            Observed values. These may lie outside ``[low, high]``.
+        err : array_like
+            Gaussian measurement uncertainty of each value.
+        x : array_like, optional
+            Values at which to evaluate the splines.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         helper = self._make_helper_dist(x)
         base = getattr(helper, "base_dist", helper)  # plain Normal if untruncated
@@ -289,6 +355,7 @@ class TruncatedNormalSpline(NormalSpline):
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``[low, high]``."""
         if self.low is None and self.high is None:
             return dist.constraints.real
         elif self.low is None:

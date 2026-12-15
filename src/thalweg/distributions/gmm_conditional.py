@@ -1,3 +1,11 @@
+"""Conditional distributions that share the node assignments of a spatial GMM.
+
+The off-track component describes stars on a lattice of fixed nodes in
+(phi1, phi2) with an `IndependentGMM`. `TruncatedNormalGMMConditional` lets
+another coordinate (a proper motion, a radial velocity) have its own loc and
+scale per node, weighted by each star's probability of belonging to each node.
+"""
+
 __all__ = ["PrecomputedAnchors", "TruncatedNormalGMMConditional"]
 
 import jax
@@ -39,6 +47,19 @@ class PrecomputedAnchors:
     Each row is shifted by its own max over K. Responsibilities only depend
     on differences within a row, so this changes nothing, but keeps the
     values O(1) so float32 ``dtype`` is safe.
+
+    Parameters
+    ----------
+    locs : array_like
+        Fixed component locations of the conditioning GMM, shape ``(D, K)``.
+    scales : array_like
+        Fixed component scales, broadcastable to ``locs``.
+    x : array_like
+        Conditioning values, shape ``(N,)`` for ``D = 1`` or ``(N, D)``.
+    low, high : array_like, optional
+        Bounds of the conditioning GMM (as for `IndependentGMM`).
+    dtype : numpy.dtype, optional
+        Store the cached array in this dtype (e.g. ``jnp.float32``).
     """
 
     def __init__(self, locs, scales, x, low=None, high=None, dtype=None):
@@ -51,6 +72,14 @@ class PrecomputedAnchors:
         self._cache = None
 
     def get(self) -> jax.Array:
+        """Return the cached ``(N, K)`` array, computing it on first call.
+
+        Returns
+        -------
+        jax.Array
+            ``log N_k(x)`` for each star and node, each row shifted by its
+            maximum.
+        """
         if self._cache is None:
             with jax.ensure_compile_time_eval():
                 K = self.locs.shape[-1]
@@ -68,22 +97,28 @@ class PrecomputedAnchors:
         return self._cache
 
     def __getstate__(self):
+        """Drop the cached array when pickling (it is recomputed on demand)."""
         state = self.__dict__.copy()
         state["_cache"] = None
         return state
 
 
 class TruncatedNormalGMMConditional(dist.Distribution):
-    """A 1D truncated-Normal mixture conditioned on another GMM's marginal.
+    r"""A 1D truncated-Normal mixture conditioned on another GMM's marginal.
 
-    Represents::
+    Represents
 
-        p(value | x) = sum_k r_k(x) * TruncatedNormal(loc_vals[k], scale_vals[k], low, high)
+    .. math::
 
-    where ``r_k(x)`` are the *exact* Bayes-rule responsibilities of
-    ``conditioning_dist``'s K components evaluated at ``x``::
+        p(y \mid x) = \sum_{k=1}^{K} r_k(x)\,
+            \mathcal{N}_{[\mathrm{low}, \mathrm{high}]}(y \mid \mu_k, \sigma_k),
 
-        r_k(x) = softmax_k(log(w_k) + log N_k(x))
+    where :math:`r_k(x)` are the *exact* Bayes-rule responsibilities of
+    ``conditioning_dist``'s K components evaluated at ``x``,
+
+    .. math::
+
+        r_k(x) = \mathrm{softmax}_k\big(\ln w_k + \ln \mathcal{N}_k(x)\big),
 
     with the weights ``w_k`` and each component's own loc/scale pulled
     directly from ``conditioning_dist`` (an already-built `IndependentGMM`,
@@ -107,35 +142,42 @@ class TruncatedNormalGMMConditional(dist.Distribution):
 
     Parameters
     ----------
-    conditioning_dist
+    conditioning_dist : IndependentGMM
         An already-constructed `IndependentGMM` (e.g. a phi1 marginal, or a
         joint ("phi1","phi2") grid) whose K components define the
         responsibilities ``r_k(x)``.
-    loc_vals, scale_vals
+    loc_vals, scale_vals : array_like
         This coordinate's own per-node loc/scale, shape ``(K,)``. Unlike
         ``conditioning_dist``'s own loc (which is often a fixed grid), these
         are typically sampled from their own prior.
-    x
+    x : array_like
         This coordinate's own conditioning array. Either shape ``(N,)`` (this
         coordinate's own ragged-subsample of ``conditioning_dist``'s axis-0
         values, e.g. phi1) or, when ``conditioning_dist`` is D>1, shape
         ``(N, D)`` (the full joint value along all of `conditioning_dist`'s
         axes, e.g. this coordinate's own ragged-subsample of (phi1,phi2)
         pairs) -- see `_log_responsibilities` for how each is handled.
-    low, high (optional)
+    low, high : array_like, optional
         Truncation bounds for this coordinate's own axis.
-    exact_truncation (optional)
+    exact_truncation : bool, optional
         See `log_prob_convolved`.
-    anchor_log_probs (optional)
+    anchor_log_probs : PrecomputedAnchors or array_like, optional
         A `PrecomputedAnchors` (or an (N, K) array) holding ``log N_k(x)``
         for this distribution's own ``x``. Only valid when
         ``conditioning_dist``'s locs/scales are fixed; used whenever no
         explicit ``x`` is passed to ``log_prob``/``log_prob_convolved``/
         ``sample``. Rows may be shifted by any per-row constant.
-    compute_dtype (optional)
+    compute_dtype : numpy.dtype, optional
         dtype for the (N, K) arithmetic in ``log_prob_convolved`` (e.g.
         ``jnp.float32``, ~2x faster on CPU for large K). The result is cast
         back to ``value``'s dtype. Default None: use the inputs' dtype.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
+
+    Raises
+    ------
+    ValueError
+        If ``loc_vals``/``scale_vals`` and ``conditioning_dist`` disagree on K.
     """
 
     def __init__(
@@ -186,6 +228,7 @@ class TruncatedNormalGMMConditional(dist.Distribution):
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``[low, high]``."""
         if self.low is None and self.high is None:
             return dist.constraints.real
         elif self.low is None:
@@ -196,7 +239,7 @@ class TruncatedNormalGMMConditional(dist.Distribution):
             return dist.constraints.interval(self.low, self.high)
 
     def _log_responsibilities(self, x: ArrayLike | None = None) -> jax.Array:
-        """log r_k(x), shape (..., K).
+        """Return log r_k(x), shape (..., K).
 
         NOTE: this deliberately reuses `IndependentGMM.component_log_probs`
         (a "private"-ish but already NaN-safe method, see its long comment
@@ -232,7 +275,7 @@ class TruncatedNormalGMMConditional(dist.Distribution):
         return a.get() if hasattr(a, "get") else a
 
     def _log_weighted_anchors(self, x: ArrayLike | None = None, dtype=None) -> jax.Array:
-        """log w_k + log N_k(x), shape (..., K) (unnormalised over k)."""
+        """Return log w_k + log N_k(x), shape (..., K) (unnormalised over k)."""
         cd = self.conditioning_dist
         log_w = jax.nn.log_softmax(cd.mixing_distribution.logits)
         if x is None and self.anchor_log_probs is not None:
@@ -269,6 +312,23 @@ class TruncatedNormalGMMConditional(dist.Distribution):
         )
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array:
+        """Evaluate the log probability density.
+
+        Parameters
+        ----------
+        value : array_like
+            Values of this coordinate.
+        x : array_like, optional
+            Conditioning values (see the class description for the allowed
+            shapes). If not provided, the stored ``x`` (or the precomputed
+            anchors) are used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value. Out-of-bounds values get a large
+            negative finite value (``-1e10``) rather than ``-inf``.
+        """
         value = jnp.asarray(value)
         log_resp = self._log_responsibilities(x)  # (..., K)
 
@@ -297,9 +357,9 @@ class TruncatedNormalGMMConditional(dist.Distribution):
     def log_prob_convolved(
         self, value: ArrayLike, err: ArrayLike, x: ArrayLike | None = None
     ) -> jax.Array:
-        """
-        Log density convolved with per-value Gaussian errors ``err``: each of
-        the K truncated-Normal components is convolved with N(0, err) (see
+        """Log density convolved with per-value Gaussian errors ``err``.
+
+        Each of the K truncated-Normal components is convolved with N(0, err) (see
         ``thalweg.distributions.convolved``), with the same
         responsibilities as ``log_prob``. No support mask/sentinel is needed:
         the convolved density is finite everywhere.
@@ -312,6 +372,20 @@ class TruncatedNormalGMMConditional(dist.Distribution):
         ~4.5x slower (measured: 4.5 s vs 1.0 s per step at 40k stars x 400
         nodes). Pass ``exact_truncation=True`` in the coordinate's
         parameters to restore the exact version.
+
+        Parameters
+        ----------
+        value : array_like
+            Observed values.
+        err : array_like
+            Gaussian measurement uncertainty of each value.
+        x : array_like, optional
+            Conditioning values.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value, in ``value``'s dtype.
         """
         value = jnp.asarray(value)
         err = jnp.asarray(err)
@@ -343,6 +417,22 @@ class TruncatedNormalGMMConditional(dist.Distribution):
     def sample(
         self, key: jax.Array, sample_shape: tuple = (), x: ArrayLike | None = None
     ) -> jax.Array:
+        """Draw samples: pick a node by its responsibility, then draw from it.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Conditioning values.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *batch_shape)``.
+        """
         x = self.x if x is None else jnp.asarray(x)
         log_resp = self._log_responsibilities(x)
 

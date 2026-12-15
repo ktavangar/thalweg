@@ -1,9 +1,7 @@
-"""
-Analytic convolution of (truncated) Normal densities with per-star Gaussian
-measurement errors.
+r"""Analytic convolution of (truncated) Normal densities with Gaussian measurement errors.
 
-Why this exists
----------------
+.. rubric:: Why this exists
+
 The model used to handle measurement errors on pm1/pm2/radial_velocity by
 sampling one latent "true" value per star (the ``<coord>:modeldata`` sites)
 and then scoring the observation with ``Normal(true, err)``. With an
@@ -14,25 +12,37 @@ forced several ELBO particles and many thousands of SVI steps.
 For every Gaussian-family density in this package the latent can instead be
 integrated out exactly:
 
-    p(x_obs) = int p(t | theta) N(x_obs | t, err) dt
+.. math::
+
+    p(x_\mathrm{obs}) = \int p(t \mid \theta)\,
+        \mathcal{N}(x_\mathrm{obs} \mid t, \epsilon)\, \mathrm{d}t
 
 The fitted ``scale`` parameters are still the *intrinsic* (deconvolved)
 widths; the per-star ``err`` only enters inside the likelihood. This is the
 same "extreme deconvolution" idea as Bovy, Hogg & Roweis (2011).
 
-Untruncated Normal:
+Untruncated Normal, with :math:`\epsilon` the measurement error:
 
-    p(x) = N(x | mu, s),  s^2 = sigma^2 + err^2
+.. math::
+
+    p(x) = \mathcal{N}(x \mid \mu, s), \quad s^2 = \sigma^2 + \epsilon^2
 
 Truncated Normal on [low, high] (exact, not an approximation):
 
-    p(x) = N(x | mu, s) * [Phi(b') - Phi(a')] / [Phi(b) - Phi(a)]
+.. math::
 
-with a = (low - mu)/sigma, b = (high - mu)/sigma, and a', b' the same
+    p(x) = \mathcal{N}(x \mid \mu, s)\,
+        \frac{\Phi(b') - \Phi(a')}{\Phi(b) - \Phi(a)}
+
+with :math:`a = (\mathrm{low} - \mu)/\sigma`,
+:math:`b = (\mathrm{high} - \mu)/\sigma`, and :math:`a', b'` the same
 bounds standardized by the Gaussian posterior of the true value given x,
 
-    m = (mu err^2 + x sigma^2) / s^2,   v = sigma err / s,
-    a' = (low - m)/v,  b' = (high - m)/v.
+.. math::
+
+    m = \frac{\mu \epsilon^2 + x \sigma^2}{s^2}, \quad
+    v = \frac{\sigma \epsilon}{s}, \quad
+    a' = \frac{\mathrm{low} - m}{v}, \quad b' = \frac{\mathrm{high} - m}{v}.
 
 Unlike the un-convolved truncated density, this is non-zero for observed
 values outside [low, high] (an error can scatter a star across the bound).
@@ -86,16 +96,36 @@ _LOG_2PI = 1.8378770664093453  # log(2 pi)
 
 
 def _log_normal_from_var(value: Any, loc: Any, var: Any) -> jax.Array:
-    """log N(value | loc, sqrt(var)), written in terms of the variance so no
-    sqrt is needed (one log + one divide per element; this runs once per
-    (star, component) pair in the large mixtures)."""
+    """Return log N(value | loc, sqrt(var)), computed from the variance.
+
+    Written in terms of the variance so no sqrt is needed (one log + one
+    divide per element; this runs once per (star, component) pair in the
+    large mixtures).
+    """
     return -0.5 * (jnp.square(value - loc) / var + jnp.log(var) + _LOG_2PI)
 
 
 def log_normal_convolved(
     value: ArrayLike, loc: ArrayLike, scale: ArrayLike, err: ArrayLike
 ) -> jax.Array:
-    """log N(value | loc, sqrt(scale^2 + err^2))."""
+    """Return log N(value | loc, sqrt(scale^2 + err^2)).
+
+    Parameters
+    ----------
+    value : array_like
+        Observed values.
+    loc : array_like
+        Mean of the intrinsic Normal.
+    scale : array_like
+        Intrinsic standard deviation.
+    err : array_like
+        Gaussian measurement uncertainty.
+
+    Returns
+    -------
+    jax.Array
+        Log density, broadcast over the inputs.
+    """
     return _log_normal_from_var(
         jnp.asarray(value), jnp.asarray(loc), jnp.square(scale) + jnp.square(err)
     )
@@ -110,12 +140,24 @@ def log_truncated_normal_convolved(
     high: Any | None = None,
     include_posterior_mass: bool = True,
 ) -> jax.Array:
-    """Exact log density of TruncatedNormal(loc, scale, low, high) convolved
-    with N(0, err). See the module docstring for the formula. ``low``/``high``
-    may be ``None`` for an unbounded side; with both ``None`` this reduces to
+    """Exact log density of a truncated Normal convolved with N(0, err).
+
+    The intrinsic distribution is ``TruncatedNormal(loc, scale, low, high)``.
+    See the module docstring for the formula. ``low``/``high`` may be
+    ``None`` for an unbounded side; with both ``None`` this reduces to
     `log_normal_convolved`. ``err`` is assumed > 0.
 
-    include_posterior_mass
+    Parameters
+    ----------
+    value : array_like
+        Observed values (may lie outside ``[low, high]``).
+    loc, scale : array_like
+        Parameters of the intrinsic (untruncated) Normal.
+    err : array_like
+        Gaussian measurement uncertainty.
+    low, high : float or array_like, optional
+        Truncation bounds.
+    include_posterior_mass : bool, optional
         If False, drop the log[Phi(b') - Phi(a')] factor (the fraction of the
         star's true-value posterior that lies inside [low, high]). That factor
         is ~0 in log unless the star or the component sits within a few
@@ -124,6 +166,11 @@ def log_truncated_normal_convolved(
         many components (e.g. the offtrack TruncatedNormalGMMConditional with
         K ~ 400 nodes). The cheap normalizer log[Phi(b) - Phi(a)], which only
         depends on the component, is always kept.
+
+    Returns
+    -------
+    jax.Array
+        Log density, broadcast over the inputs.
     """
     if low is None and high is None:
         return log_normal_convolved(value, loc, scale, err)
@@ -156,12 +203,31 @@ def log_truncated_normal_convolved(
 
 
 def convolved_log_prob(d: dist.Distribution, value: ArrayLike, err: ArrayLike) -> jax.Array:
-    """log of ``d`` convolved with per-value Gaussian errors ``err``.
+    """Return the log of ``d`` convolved with per-value Gaussian errors ``err``.
 
     Uses ``d.log_prob_convolved(value, err)`` when the distribution defines it
     (the spline / spline-mixture / GMM-conditional distributions in this
     package do), and handles plain numpyro (truncated) Normals directly.
     Anything else raises, rather than silently ignoring the errors.
+
+    Parameters
+    ----------
+    d : numpyro.distributions.Distribution
+        The intrinsic distribution.
+    value : array_like
+        Observed values.
+    err : array_like
+        Gaussian measurement uncertainty of each value.
+
+    Returns
+    -------
+    jax.Array
+        Log density of each value.
+
+    Raises
+    ------
+    NotImplementedError
+        If no analytic convolution is available for ``type(d)``.
     """
     if hasattr(d, "log_prob_convolved"):
         return d.log_prob_convolved(value, err)
