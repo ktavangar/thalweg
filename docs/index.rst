@@ -1,27 +1,64 @@
-.. stream-membership documentation master file, created by
-   sphinx-quickstart on Thu Oct  3 08:49:14 2024.
-   You can adapt this file completely to your liking, but it should at least
-   contain the root `toctree` directive.
+thalweg
+=======
 
-Welcome to stream-membership's documentation!
-=============================================
+**thalweg** builds probabilistic density models of stellar streams and fits
+them to data with `JAX <https://docs.jax.dev>`_ and
+`numpyro <https://num.pyro.ai>`_. A model is a mixture of components (for
+example a background, a stream, and an "off-track" component for spurs and
+other features away from the main track). Each component is a product of
+distributions over the observed coordinates: sky position, proper motions,
+radial velocity and photometry. Most of the distributions are conditional:
+their parameters are smooth splines along the stream (in :math:`\phi_1`).
 
-Welcome to ``stream-membership``, an empirical modeling package for stellar streams!
+thalweg was previously called ``stream-membership`` (Tavangar & Price-Whelan
+2025). The name comes from rivers: the thalweg is the line of lowest
+elevation along a river bed, the path the water follows. Here it is the track
+a stream's stars follow.
+
+thalweg is most useful for:
+
+#. creating a density model of a stellar stream;
+#. obtaining posterior distributions of stream properties (track, width,
+   density along the stream, in position, proper motion and photometry);
+#. computing membership probabilities for individual stars;
+#. finding and characterizing off-track or non-Gaussian features, such as
+   spurs, kinks and gaps.
+
+It is designed for characterizing known streams rather than discovering new
+ones, and works best for streams with sky positions and proper motions (for
+example from Gaia).
+
+.. note::
+
+   Off-track features (like the GD-1 spur) are particularly interesting
+   because they are hard to make without an interaction with a massive
+   perturber such as a dark matter subhalo, while over- and under-densities
+   along the track have many possible causes. See
+   `Bonaca & Price-Whelan (2024) <https://ui.adsabs.harvard.edu/abs/2024arXiv240519410B/abstract>`_
+   for a review of streams as probes of the Milky Way and dark matter.
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Getting started
+
+   getting-started/install
+   getting-started/quickstart
+
+.. toctree::
+   :maxdepth: 2
+   :caption: User guide
+
+   user-guide/index
 
 .. toctree::
    :maxdepth: 1
-   :caption: Contents:
+   :caption: Tutorials
 
-   introduction
-   install
-   model
-   dists
-   plot
-   api
+   tutorials/index
 
-Indices and tables
-==================
+.. toctree::
+   :maxdepth: 2
+   :caption: Reference
 
-* :ref:`search`
-* :ref:`modindex`
-* :ref:`genindex`
+   api/index
+   changelog

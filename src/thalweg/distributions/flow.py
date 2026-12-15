@@ -1,3 +1,5 @@
+"""Use a pretrained ``flowjax`` normalizing flow as a frozen numpyro distribution."""
+
 __all__ = ["FlowDensity"]
 
 from typing import Any
@@ -10,7 +12,8 @@ from jax.typing import ArrayLike
 
 
 class FlowDensity(dist.Distribution):
-    """
+    """A frozen ``flowjax`` normalizing flow wrapped as a numpyro distribution.
+
     Wraps a (typically pretrained) ``flowjax`` normalizing flow so it can be used as
     a numpyro ``Distribution`` for one or more coordinates (e.g. a joint
     color-magnitude density).
@@ -34,16 +37,24 @@ class FlowDensity(dist.Distribution):
 
     Parameters
     ----------
-    flow
+    flow : flowjax.distributions.AbstractDistribution
         A ``flowjax`` distribution representing the (optionally conditional) density
         of one or more coordinates, for example one built with
         ``flowjax.flows.masked_autoregressive_flow()``. This is treated as a fixed,
         frozen density: it is not registered as a numpyro sample site.
-    x
+    x : array_like, optional
         The conditioning variable(s) (e.g. an array of ``phi1`` values, one per data
         point), with shape ``(N,)`` or ``(N, *flow.cond_shape)``. If the wrapped flow
         is unconditional (``flow.cond_shape is None``), this should be left as
         ``None``.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
+
+    Raises
+    ------
+    ValueError
+        If ``x`` is missing for a conditional flow, or given for an
+        unconditional one.
     """
 
     def __init__(
@@ -101,39 +112,48 @@ class FlowDensity(dist.Distribution):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws samples from the (optionally conditional) flow.
+        """Draw samples from the (optionally conditional) flow.
 
         Parameters
         ----------
-        key
-            JAX random number generator key.
-        sample_shape
-            Shape of the sample.
-        x
-            Conditioning array. If not provided, the ``x`` values provided at
-            initialization will be used.
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Conditioning array. If not provided, the ``x`` given at
+            initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *batch_shape, *flow.shape)``.
         """
         condition = self._condition(x)
         return self.flow.sample(key, sample_shape=sample_shape, condition=condition)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
-        """
-        Evaluates the log probability density for a batch of samples given by value.
+        """Evaluate the log probability density.
 
         Parameters
         ----------
-        value
-            Array of samples to evaluate the log probability for.
-        x
-            Conditioning array. If not provided, the ``x`` values provided at
-            initialization will be used.
+        value : array_like
+            Values with trailing shape ``flow.shape``.
+        x : array_like, optional
+            Conditioning array. If not provided, the ``x`` given at
+            initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         condition = self._condition(x)
         return self.flow.log_prob(jnp.asarray(value), condition)
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``real`` or ``real_vector``."""
         if len(self.event_shape) == 0:
             return dist.constraints.real
         return dist.constraints.real_vector

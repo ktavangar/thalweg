@@ -1,3 +1,13 @@
+"""Low-order polynomial densities on a fixed interval, optionally with a censored gap.
+
+These model a slowly varying density in a bounded coordinate, typically the
+background's phi2 distribution across a stream field. The density can tilt
+(`LinearGradient1D`) and curve (`QuadraticGradientSplineWithGap`), with the
+shape parameters varying smoothly along another coordinate (phi1). The
+"WithGap" versions handle a band that was removed from the training data
+(e.g. the stream's own footprint) and circular masked sky regions.
+"""
+
 __all__ = [
     "LinearGradient1D",
     "LinearGradientSpline",
@@ -20,11 +30,14 @@ def _clip_preserve_gradients(x, min_, max_):
 
 
 def _eval_poly(coeffs: ArrayLike, x: ArrayLike) -> jax.Array:
-    """Horner evaluation of polynomial coefficients (highest power first,
-    matching ``numpy.poly1d``'s convention). Duplicated from
+    """Evaluate a polynomial by Horner's rule.
+
+    Coefficients are highest power first, matching ``numpy.poly1d``'s
+    convention. Duplicated from
     ``isochrone_cmd.py`` (small enough that it's kept file-local, matching
     this module's existing convention of not cross-importing private
-    helpers -- see ``_clip_preserve_gradients`` above)."""
+    helpers -- see ``_clip_preserve_gradients`` above).
+    """
     coeffs = jnp.asarray(coeffs)
 
     def body(acc, c):
@@ -35,10 +48,11 @@ def _eval_poly(coeffs: ArrayLike, x: ArrayLike) -> jax.Array:
 
 
 class LinearGradient1D(dist.Distribution):
-    """
-    A distribution on the interval [low, high] with a linear density gradient:
+    r"""A distribution on the interval [low, high] with a linear density gradient.
 
-        pdf(x) = (1 + a * u(x)) / (high - low)
+    .. math::
+
+        p(x) = \frac{1 + a\, u(x)}{\mathrm{high} - \mathrm{low}}
 
     where ``u(x) = 2 * (x - low) / (high - low) - 1`` is ``x`` rescaled to
     ``[-1, 1]``, and ``a`` (in ``(-1, 1)``) sets the fractional density contrast
@@ -48,6 +62,18 @@ class LinearGradient1D(dist.Distribution):
     distribution on ``[low, high]`` exactly, so, unlike a heavily truncated
     Normal, this distribution does not require an extreme, poorly-conditioned
     parameter regime to represent a shallow or near-uniform density gradient.
+
+    Parameters
+    ----------
+    a : array_like
+        Tilt parameter that must be in ``(-1, 1)``. ``a=0`` is equivalent to a
+        Uniform distribution on ``[low, high]``.
+    low : array_like
+        Lower bound of the distribution.
+    high : array_like
+        Upper bound of the distribution.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
     """
 
     arg_constraints = {"a": dist.constraints.interval(-1, 1)}
@@ -59,17 +85,6 @@ class LinearGradient1D(dist.Distribution):
         high: ArrayLike,
         validate_args=None,
     ) -> None:
-        """
-        Parameters
-        ----------
-        a
-            Tilt parameter that must be in ``(-1, 1)``. ``a=0`` is equivalent to a
-            Uniform distribution on ``[low, high]``.
-        low
-            Lower bound of the distribution.
-        high
-            Upper bound of the distribution.
-        """
         self.a = jnp.asarray(a)
         self.low = jnp.asarray(low)
         self.high = jnp.asarray(high)
@@ -81,23 +96,48 @@ class LinearGradient1D(dist.Distribution):
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``interval(low, high)``."""
         return dist.constraints.interval(self.low, self.high)
 
     def _u(self, value: ArrayLike) -> jax.Array:
         return 2 * (value - self.low) / (self.high - self.low) - 1
 
     def log_prob(self, value: ArrayLike) -> jax.Array:
+        """Log density; ``-inf`` outside ``[low, high]``.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
+        """
         value = jnp.asarray(value)
         u = self._u(value)
         log_prob = jnp.log1p(self.a * u) - jnp.log(self.high - self.low)
         return jnp.where(self.support.check(value), log_prob, -jnp.inf)
 
     def icdf(self, p: ArrayLike) -> jax.Array:
-        """
-        Inverts the CDF (in the rescaled coordinate ``s = (x - low) / (high -
-        low) in [0, 1]``), ``F(s) = a * s**2 + (1 - a) * s``, via the quadratic
-        formula. The ``a -> 0`` limit (where the quadratic formula would divide
-        by zero) is special-cased to the linear solution ``s = p``.
+        """Inverse of the cumulative distribution function.
+
+        In the rescaled coordinate ``s = (x - low) / (high - low)`` in
+        ``[0, 1]`` the CDF is ``F(s) = a * s**2 + (1 - a) * s``, which is
+        inverted with the quadratic formula. The ``a -> 0`` limit (where the
+        quadratic formula would divide by zero) is special-cased to the linear
+        solution ``s = p``.
+
+        Parameters
+        ----------
+        p : array_like
+            Probabilities in ``[0, 1]``.
+
+        Returns
+        -------
+        jax.Array
+            Values ``x`` in ``[low, high]`` with ``F(x) = p``.
         """
         a = self.a
         p = jnp.asarray(p)
@@ -117,12 +157,57 @@ class LinearGradient1D(dist.Distribution):
         return self.low + s * (self.high - self.low)
 
     def sample(self, key: jax.Array, sample_shape: Any = ()) -> jax.Array:
+        """Draw samples by inverse-CDF sampling.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *batch_shape)``.
+        """
         shape = tuple(sample_shape) + self.batch_shape
         p = jax.random.uniform(key, shape=shape)
         return self.icdf(p)
 
 
 class LinearGradientSpline(dist.Distribution):
+    """A `LinearGradient1D` whose tilt is a spline in another coordinate.
+
+    The tilt parameter ``a`` is an interpolating spline evaluated at
+    conditioning values ``x`` (e.g. phi1), so this distribution is
+    conditional on ``x`` and has batch shape ``x.shape``.
+
+    Parameters
+    ----------
+    a_vals : array_like
+        Tilt parameter (``a``) values at the knot locations. A scalar gives a
+        constant tilt.
+    knots : array_like
+        Spline knot locations.
+    x : array_like
+        Values at which to evaluate the spline.
+    low : array_like
+        Lower bound of the distribution.
+    high : array_like
+        Upper bound of the distribution.
+    spline_k : int, optional
+        Degree of the spline.
+    clip_a : tuple of (float or None, float or None), optional
+        If specified, clips the spline-interpolated tilt parameter ``a`` into
+        this range (using a straight-through-gradient trick, so forward
+        values are clipped but gradients still flow as if unclipped). Since
+        ``a`` must stay in ``(-1, 1)`` for the density to be valid, and nothing
+        otherwise stops an optimizer (e.g. during SVI) from pushing the
+        spline-interpolated ``a`` outside that range, it is recommended to set
+        this to something like ``(-0.999, 0.999)`` in practice.
+    """
+
     def __init__(
         self,
         a_vals: ArrayLike,
@@ -133,34 +218,6 @@ class LinearGradientSpline(dist.Distribution):
         spline_k: int = 3,
         clip_a: tuple[float | None, float | None] = (None, None),
     ) -> None:
-        """
-        Represents a `LinearGradient1D` distribution where the tilt parameter
-        `a` is controlled by a spline that is evaluated at some other parameter
-        values x. In other words, this distribution is conditional on x.
-
-        Parameters
-        ----------
-        a_vals
-            Array of tilt parameter (`a`) values at the knot locations.
-        knots
-            Array of spline knot locations.
-        x
-            Array of x values at which to evaluate the spline.
-        low
-            Lower bound of the distribution.
-        high
-            Upper bound of the distribution.
-        spline_k (optional)
-            Degree of the spline.
-        clip_a (optional)
-            If specified, clips the spline-interpolated tilt parameter `a` into
-            this range (using a straight-through-gradient trick, so forward
-            values are clipped but gradients still flow as if unclipped). Since
-            `a` must stay in `(-1, 1)` for the density to be valid, and nothing
-            otherwise stops an optimizer (e.g. during SVI) from pushing the
-            spline-interpolated `a` outside that range, it is recommended to set
-            this to something like `(-0.999, 0.999)` in practice.
-        """
         x = jnp.asarray(x)
         super().__init__(batch_shape=x.shape, event_shape=())
 
@@ -194,47 +251,55 @@ class LinearGradientSpline(dist.Distribution):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws samples from the distribution.
+        """Draw samples from the distribution.
 
         Parameters
         ----------
-        key
-            JAX random number generator key.
-        sample_shape
-            Shape of the sample.
-        x
-            Array of x values at which to evaluate the spline. If not provided,
-            the x values provided at initialization will be used.
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Values at which to evaluate the spline. If not provided, the ``x``
+            given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *x.shape)``.
         """
         helper = self._make_helper_dist(x)
         return helper.sample(key=key, sample_shape=sample_shape)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
-        """
-        Evaluates the log probability density for a batch of samples given by
-        value.
+        """Evaluate the log probability density.
 
         Parameters
         ----------
-        value
-            Array of samples to evaluate the log probability for.
-        x
-            Array of x values at which to evaluate the spline. If not provided,
-            the x values provided at initialization will be used.
+        value : array_like
+            Values to evaluate.
+        x : array_like, optional
+            Values at which to evaluate the spline. If not provided, the ``x``
+            given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         helper = self._make_helper_dist(x)
         return helper.log_prob(value)
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``interval(low, high)``."""
         return dist.constraints.interval(self.low, self.high)
 
 
 class LinearGradientSplineWithGap(dist.Distribution):
-    """
-    A `LinearGradientSpline` variant for a coordinate (e.g. phi2) whose
-    training data has an interior band censored out ("gap") -- e.g. the
+    """A `LinearGradientSpline` for a coordinate with a censored band (a "gap").
+
+    This is for a coordinate (e.g. phi2) whose training data has an interior band censored out ("gap") -- e.g. the
     background's phi2 density, fit on data with the on-stream footprint
     masked out. The gap's edges can themselves vary with the conditioning
     variable ``x`` (e.g. following a phi1-dependent stream track/pawprint
@@ -251,35 +316,36 @@ class LinearGradientSplineWithGap(dist.Distribution):
 
     Parameters
     ----------
-    a_vals
-        Array of tilt parameter (`a`) values at the knot locations (same as
+    a_vals : array_like
+        Tilt parameter (``a``) values at the knot locations (same as
         `LinearGradientSpline`).
-    knots
-        Array of spline knot locations for the `a` spline (same as
+    knots : array_like
+        Spline knot locations for the ``a`` spline (same as
         `LinearGradientSpline`).
-    x
-        Array of x values at which to evaluate the `a` spline and the
-        (possibly x-dependent) gap edges.
-    low
+    x : array_like
+        Values at which to evaluate the ``a`` spline and the (possibly
+        x-dependent) gap edges.
+    low : array_like
         Lower bound of the (fixed, not x-dependent) distribution domain.
-    high
+    high : array_like
         Upper bound of the (fixed, not x-dependent) distribution domain.
-    gap_center_spl
-        Spline for the gap's center as a function of ``x``. This must be
-        precomputed and passed in, e.g. by fitting a spline to the on-sky 
+    gap_center_spl : callable
+        Spline for the gap's center as a function of ``x`` (e.g. a
+        ``jax_cosmo`` ``InterpolatedUnivariateSpline``). This must be
+        precomputed and passed in, e.g. by fitting a spline to the on-sky
         footprint's centerline.
-    gap_half_width
+    gap_half_width : float or InterpolatedUnivariateSpline
         Half-width of the gap which can be fixed or an x-dependent spline.
         If x-dependent, this must be precomputed and passed in.
-    spline_k (optional)
-        Degree of the `a` spline. Default 3.
-    clip_a (optional)
+    spline_k : int, optional
+        Degree of the ``a`` spline. Default 3.
+    clip_a : tuple of (float or None, float or None), optional
         Same as `LinearGradientSpline`: if specified, clips the
         spline-interpolated tilt parameter `a` into this range (using a
         straight-through-gradient trick). Recommended, e.g. ``(-0.999,
         0.999)``, since nothing else stops an optimizer from pushing `a`
         outside the valid ``(-1, 1)`` range during SVI.
-    gap_renormalize (optional)
+    gap_renormalize : bool, optional
         Default True (original behavior): ``log_prob`` is divided by
         ``1 - P_gap`` so the density integrates to 1 OVER THE NON-GAP
         REGION. That is correct when *fitting* to data with the corridor
@@ -293,7 +359,7 @@ class LinearGradientSplineWithGap(dist.Distribution):
         component built to be evaluated on the full sample: the density is
         then the plain (un-excised) polynomial, normalized over the whole
         ``[low, high]`` (using the ``a_vals`` fit with the gap excised).
-    mask_circles (optional)
+    mask_circles : array_like, optional
         Array of shape (M, 3), rows ``(x_c, y_c, r)``: circular holes cut out
         of the (x, value) plane, e.g. sky regions masked around dwarf
         galaxies or globular clusters (x = phi1, value = phi2, all in deg).
@@ -304,8 +370,8 @@ class LinearGradientSplineWithGap(dist.Distribution):
         (on-sky angular radius, small-angle). Overlap of a hole with the gap
         is counted once; holes are assumed not to overlap each other.
         None (default) = no holes, identical to the previous behaviour.
-    x_dist, x_grid (optional, with mask_circles)
-        The component's marginal distribution of x (e.g. the phi1 GMM, passed
+    x_dist : numpyro.distributions.Distribution, optional
+        Used with ``mask_circles`` and ``x_grid``. The component's marginal distribution of x (e.g. the phi1 GMM, passed
         with ``FromDist("phi1")``) and a fine grid over its range. With both
         given, the holes are handled by a GLOBAL normalization instead of a
         per-x one: the joint density of (x, value) is
@@ -318,6 +384,8 @@ class LinearGradientSplineWithGap(dist.Distribution):
         Without them, the conditional is renormalized at each x over its
         unmasked range (then ``p_x`` itself must follow the dip).
         ``sample`` always draws from the per-x renormalized conditional.
+    x_grid : array_like, optional
+        Fine grid in ``x`` used with ``x_dist`` for the global normalization.
     """
 
     def __init__(
@@ -383,15 +451,20 @@ class LinearGradientSplineWithGap(dist.Distribution):
 
     @staticmethod
     def _cdf_s(a: ArrayLike, s: ArrayLike) -> jax.Array:
-        """CDF of `LinearGradient1D` in the rescaled coordinate ``s = (x -
-        low) / (high - low) in [0, 1]`` -- the same ``F(s) = a*s**2 +
-        (1-a)*s`` used by `LinearGradient1D.icdf`."""
+        """Return the CDF of `LinearGradient1D` in the rescaled coordinate.
+
+        The coordinate is ``s = (x - low) / (high - low)`` in ``[0, 1]``; this
+        is the same ``F(s) = a*s**2 + (1-a)*s`` used by
+        `LinearGradient1D.icdf`.
+        """
         return a * s**2 + (1 - a) * s
 
     def _gap_log_mass(self, a: ArrayLike, x: ArrayLike) -> jax.Array:
-        """``log(1 - P_gap(a))``, the log-normalization correction for the
-        probability mass the (uncensored) model would assign to the gap at
-        this `x`."""
+        """Return ``log(1 - P_gap(a))``, the log-normalization correction for the gap.
+
+        ``P_gap`` is the probability mass the (uncensored) model would assign
+        to the gap at this ``x``.
+        """
         g1, g2 = self._gap_bounds(x)
         s1 = (g1 - self.low) / (self.high - self.low)
         s2 = (g2 - self.low) / (self.high - self.low)
@@ -404,8 +477,11 @@ class LinearGradientSplineWithGap(dist.Distribution):
         return jnp.log1p(-p_gap)
 
     def _mask_bounds(self, x: ArrayLike) -> tuple[jax.Array, jax.Array]:
-        """phi2 chord ``[m1, m2]`` of each mask circle at `x`, shape (M, *x.shape);
-        an empty chord (x outside the circle) has m1 = m2 = y_c."""
+        """Return the phi2 chord ``[m1, m2]`` of each mask circle at ``x``.
+
+        Shape (M, *x.shape); an empty chord (x outside the circle) has
+        m1 = m2 = y_c.
+        """
         c = self.mask_circles
         xc, yc, r = (c[:, i].reshape((-1,) + (1,) * jnp.ndim(x)) for i in range(3))
         dx = (jnp.asarray(x)[None] - xc) * jnp.cos(jnp.deg2rad(yc))
@@ -413,10 +489,13 @@ class LinearGradientSplineWithGap(dist.Distribution):
         return yc - h, yc + h
 
     def _excised_mass(self, cdf, x: ArrayLike, s: ArrayLike | None = None) -> jax.Array:
-        """Model mass in the excised region (gap if ``gap_renormalize``, plus the
-        mask chords, overlaps counted once), in the rescaled coordinate. With `s`,
-        only the part below `s` (for the observed CDF used in sampling).
-        `cdf(s)` is the base CDF with the shape parameters already bound."""
+        """Return the model mass in the excised region, in the rescaled coordinate.
+
+        The excised region is the gap (if ``gap_renormalize``) plus the mask
+        chords, with overlaps counted once. With ``s``, only the part below
+        ``s`` (for the observed CDF used in sampling). ``cdf(s)`` is the base
+        CDF with the shape parameters already bound.
+        """
         span = self.high - self.low
 
         def seg(lo, hi):
@@ -437,10 +516,12 @@ class LinearGradientSplineWithGap(dist.Distribution):
         return total
 
     def _mask_log_norm(self, cdf_at, x: ArrayLike) -> jax.Array:
-        """Log of the normalization correction for the excised region at the stars'
-        x. `cdf_at(x)` returns the base CDF function (of s) with the shape
+        """Return the log normalization correction for the excised region at the stars' x.
+
+        ``cdf_at(x)`` returns the base CDF function (of s) with the shape
         parameters evaluated at x. Per-x: log(1 - E(x)). Global (x_dist and
-        x_grid set): log(1 - P_gap(x)) [if gap_renormalize] + log Z."""
+        x_grid set): log(1 - P_gap(x)) [if gap_renormalize] + log Z.
+        """
         clip = lambda m: _clip_preserve_gradients(m, 0.0, 1 - 1e-6)
         if self.x_dist is None or self.x_grid is None:
             return jnp.log1p(-clip(self._excised_mass(cdf_at(x), x)))
@@ -487,8 +568,11 @@ class LinearGradientSplineWithGap(dist.Distribution):
         return self.low + 0.5 * (lo + hi) * (self.high - self.low)
 
     def _sample_excised(self, key, shape, cdf, x):
-        """Inverse-CDF sampling of the excised, renormalized density: solve
-        (F(s) - E(s)) / (1 - E) = v by bisection, E(s) = excised mass below s."""
+        """Sample the excised, renormalized density by inverse-CDF sampling.
+
+        Solves (F(s) - E(s)) / (1 - E) = v by bisection, where E(s) is the
+        excised mass below s.
+        """
         e_tot = _clip_preserve_gradients(self._excised_mass(cdf, x), 0.0, 1 - 1e-6)
         v = jax.random.uniform(key, shape=shape)
         obs = lambda s: (cdf(s) - self._excised_mass(cdf, x, s)) / (1 - e_tot)
@@ -508,20 +592,25 @@ class LinearGradientSplineWithGap(dist.Distribution):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws samples from the (gap-excised, renormalized) distribution, by
-        inverse-CDF sampling with the gap's CDF interval collapsed out.
+        """Draw samples from the (gap-excised, renormalized) distribution.
+
+        Uses inverse-CDF sampling with the gap's CDF interval collapsed out
+        (bisection when ``mask_circles`` is set).
 
         Parameters
         ----------
-        key
-            JAX random number generator key.
-        sample_shape
-            Shape of the sample.
-        x
-            Array of x values at which to evaluate the spline and the gap
-            edges. If not provided, the x values provided at initialization
-            will be used.
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Values at which to evaluate the spline and the gap edges. If not
+            provided, the ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *x.shape)``.
         """
         x = self.x if x is None else jnp.asarray(x)
         a = self._tilt(x)
@@ -552,24 +641,26 @@ class LinearGradientSplineWithGap(dist.Distribution):
         return helper.icdf(p)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
-        """
-        Evaluates the log probability density (renormalized for the excised
-        gap) for a batch of samples given by value.
+        """Evaluate the log probability density, renormalized for the excised gap.
 
         Parameters
         ----------
-        value
-            Array of samples to evaluate the log probability for. Assumed
+        value : array_like
+            Values to evaluate. Assumed
             to already exclude the gap (e.g. real background data, which by
             construction has nothing in the on-sky-masked corridor) --
             evaluating this at a value that falls inside the gap will
             silently return the (renormalized) density there rather than
             flagging an error, since nothing here checks `value` against
-            `_gap_bounds`.
-        x
-            Array of x values at which to evaluate the spline and the gap
-            edges. If not provided, the x values provided at initialization
-            will be used.
+            ``_gap_bounds``.
+        x : array_like, optional
+            Values at which to evaluate the spline and the gap edges. If not
+            provided, the ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         x = self.x if x is None else jnp.asarray(x)
         a = self._tilt(x)
@@ -583,18 +674,21 @@ class LinearGradientSplineWithGap(dist.Distribution):
 
     @property
     def support(self):
+        """numpyro.distributions.constraints.Constraint: ``interval(low, high)``."""
         return dist.constraints.interval(self.low, self.high)
 
 
 class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
-    """
-    A degree-2 generalization of `LinearGradientSplineWithGap`: the density on
-    ``[low, high]`` is a quadratic polynomial in the rescaled coordinate
-    ``u = 2*(x - low)/(high - low) - 1 in [-1, 1]``, written in the Legendre
-    basis,
+    r"""A degree-2 generalization of `LinearGradientSplineWithGap`.
 
-        pdf(x) = [1 + a * P1(u) + b * P2(u)] / (high - low),
-        P1(u) = u,  P2(u) = (3*u**2 - 1) / 2,
+    The density on ``[low, high]`` is a quadratic polynomial in the rescaled
+    coordinate ``u = 2*(x - low)/(high - low) - 1 in [-1, 1]``, written in the
+    Legendre basis,
+
+    .. math::
+
+        p(x) = \frac{1 + a\, P_1(u) + b\, P_2(u)}{\mathrm{high} - \mathrm{low}},
+        \quad P_1(u) = u, \quad P_2(u) = \frac{3u^2 - 1}{2},
 
     so ``a`` is the same tilt parameter as in `LinearGradient1D` and ``b`` is
     a new curvature parameter (``b > 0``: density piles up at both ends /
@@ -619,12 +713,16 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
 
     Parameters
     ----------
-    b_vals
+    b_vals : array_like
         Curvature parameter values at the knot locations (same shape as
-        ``a_vals``, or a scalar). All other parameters are as in
-        `LinearGradientSplineWithGap`.
-    clip_b (optional)
+        ``a_vals``, or a scalar).
+    clip_b : tuple of (float or None, float or None), optional
         Straight-through clip range for the spline-interpolated ``b``.
+
+    Other Parameters
+    ----------------
+    a_vals, knots, x, low, high, gap_center_spl, gap_half_width, spline_k, clip_a, gap_renormalize, mask_circles, x_dist, x_grid
+        As in `LinearGradientSplineWithGap`.
     """
 
     def __init__(
@@ -680,16 +778,20 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
 
     @staticmethod
     def _cdf_s2(a: ArrayLike, b: ArrayLike, s: ArrayLike) -> jax.Array:
-        """Closed-form CDF in ``s``: integral of the density from 0 to s,
+        """Return the closed-form CDF in ``s`` (the density integrated from 0 to s).
+
         ``F(s) = s + a*(s^2 - s) + b*((u^3 + 1)/4 - s/2)``, ``u = 2s - 1``
-        (reduces to the linear model's ``a*s^2 + (1-a)*s`` at b=0)."""
+        (reduces to the linear model's ``a*s^2 + (1-a)*s`` at b=0).
+        """
         u = 2 * s - 1
         return s + a * (s**2 - s) + b * ((u**3 + 1) / 4 - s / 2)
 
     def _icdf2(self, a, b, p, n_iter: int = 50):
-        """Inverts the cubic CDF by bisection (the CDF is monotone wherever
-        the density is non-negative). Only used for sampling, never in the
-        likelihood path."""
+        """Invert the cubic CDF by bisection.
+
+        The CDF is monotone wherever the density is non-negative. Only used
+        for sampling, never in the likelihood path.
+        """
         p = jnp.asarray(p)
         lo = jnp.zeros_like(p)
         hi = jnp.ones_like(p)
@@ -716,8 +818,25 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """Inverse-CDF sampling with the gap's CDF interval collapsed out
-        (same scheme as the parent class, with the cubic CDF)."""
+        """Draw samples by inverse-CDF sampling with the gap's CDF interval collapsed out.
+
+        This is the same scheme as the parent class, with the cubic CDF
+        inverted by bisection.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            Values at which to evaluate the splines and the gap edges.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *x.shape)``.
+        """
         x = self.x if x is None else jnp.asarray(x)
         a, b = self._tilt(x), self._curv(x)
         shape = tuple(sample_shape) + x.shape
@@ -735,6 +854,23 @@ class QuadraticGradientSplineWithGap(LinearGradientSplineWithGap):
         return self._icdf2(jnp.broadcast_to(a, shape), jnp.broadcast_to(b, shape), p)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
+        """Evaluate the log probability density, renormalized for the excised regions.
+
+        The polynomial is floored at ``1e-6`` (straight-through) before the
+        log. Values outside ``[low, high]`` get ``-inf``.
+
+        Parameters
+        ----------
+        value : array_like
+            Values to evaluate.
+        x : array_like, optional
+            Values at which to evaluate the splines and the gap edges.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
+        """
         x = self.x if x is None else jnp.asarray(x)
         value = jnp.asarray(value)
         a, b = self._tilt(x), self._curv(x)

@@ -1,3 +1,14 @@
+"""Model components and mixture models.
+
+A `ModelComponent` is a probability density over a set of named coordinates
+(e.g. ``phi1``, ``phi2``, ``pm1``, a color-magnitude pair), built from one
+distribution per coordinate (or per group of coordinates modeled jointly).
+Parameters of those distributions are either fixed values or numpyro sample
+sites with priors. A `ComponentMixtureModel` combines several components
+(e.g. background, stream, off-track) into a per-star mixture likelihood that
+can be fit with numpyro (SVI or MCMC).
+"""
+
 __all__ = ["ModelMixin", "ModelComponent", "ComponentMixtureModel", "FromDist"]
 
 import copy
@@ -85,9 +96,10 @@ def _per_star_log_prob(d: dist.Distribution, value: jax.Array, n: int) -> jax.Ar
 
 
 class ModelMixin:
-    """
-    Generic functionality for model component and mixture model, like evaluating on
-    grids and plotting
+    """Shared functionality for components and mixtures: grid evaluation and plotting.
+
+    Subclasses implement `evaluate_on_2d_grids`; this mixin builds the 2D
+    grids and the model and residual plots on top of it.
     """
 
     def _get_grids_2d(
@@ -95,7 +107,8 @@ class ModelMixin:
         grids_1d: dict[str, ArrayLike],
         grid_coord_names: list[tuple[str, str]],
     ) -> dict[tuple[str, str], list[jax.Array]]:
-        """
+        """Make 2D meshgrids for each coordinate pair from 1D grids.
+
         Takes a dictionary of 1D grids and returns a dictionary of 2D grids for each
         pair of coordinates in grid_coord_names, which will be used to evaluate and plot
         the model in 2D projections.
@@ -119,7 +132,15 @@ class ModelMixin:
     ) -> tuple[
         dict[tuple[str, str], list[jax.Array]], dict[tuple[str, str], jax.Array]
     ]:
-        pass
+        """Evaluate the model's log density on 2D grids (implemented by subclasses).
+
+        Returns
+        -------
+        grids_2d : dict
+            Meshgrids of the bin edges, keyed by coordinate pair.
+        ln_ps : dict
+            Log density at the bin centers, keyed by coordinate pair.
+        """
 
     def plot_model_projections(
         self,
@@ -132,17 +153,13 @@ class ModelMixin:
         label: bool = True,
         pcolormesh_kwargs: dict | None = None,
     ):
-        """
-        Plot the model evaluated on 2D grids.
+        """Plot the model evaluated on 2D grids.
 
         Parameters
         ----------
-        data
-            A dictionary of data arrays, where the keys are the names of the coordinates
-            in the model component.
-        pars
+        pars : dict
             A dictionary of parameter values for the model component.
-        grids
+        grids : dict
             A dictionary of 1D grids for each coordinate in the model component. The
             keys should be the names of the coordinates you want to evaluate the model
             on, and must always contain the x coordinate.
@@ -156,15 +173,16 @@ class ModelMixin:
             The name of the x coordinate to use for evaluating the model. If None, the
             default x coordinate will be used, which is taken to be the 0th coordinate
             name in the specified "coord_distributions".
-        axes
-            A matplotlib axes object to plot the residuals on. If None, a new figure and
+        axes : matplotlib.axes.Axes or array of Axes, optional
+            A matplotlib axes object to plot the model on. If None, a new figure and
             axes will be created.
-        label
+        label : bool, optional
             Whether to add labels to the axes.
-        pcolormesh_kwargs
+        pcolormesh_kwargs : dict, optional
             Keyword arguments to pass to the matplotlib.pcolormesh() function.
-        ndata
-            Either a single scalar (used to scale every coordinate pair's model
+        ndata : float or dict, optional
+            If not given, the plotted quantity is the probability density.
+            Otherwise either a single scalar (used to scale every coordinate pair's model
             density into expected counts), or a dict to look up a per-pair/per-
             coordinate scalar from -- keyed either by the full `name_pair` tuple
             (e.g. `("phi1", "pm1")`) or by just the non-x coordinate name (e.g.
@@ -173,6 +191,15 @@ class ModelMixin:
             same number of valid stars (e.g. under a "ragged" per-coordinate
             `data` dict, where some coordinates have fewer valid measurements
             than others).
+
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        axes : numpy.ndarray
+            Array of axes, one per coordinate pair.
+        pcms : list of matplotlib.collections.QuadMesh
+            The pcolormesh artists.
         """
         grids, ln_ps = self.evaluate_on_2d_grids(
             pars=pars,
@@ -233,45 +260,49 @@ class ModelMixin:
         smooth: int | float | None = 1.0,
         x_data: dict[str, Any] | None = None,
     ):
-        """
-        Plot the residuals of the model evaluated on 2D grids compared to the input
-        data, binned into the same 2D grids.
+        """Plot model minus data, binned on the same 2D grids.
+
+        The model density is converted to expected counts per bin (using the
+        number of data points for each coordinate pair) and the data
+        histogram is subtracted.
 
         Parameters
         ----------
-        data
+        data : dict
             A dictionary of data arrays, where the keys are the names of the coordinates
             in the model component. Coordinates are allowed to be "ragged" (i.e. not
             all the same length) -- for example, if some stars are missing a
             radial_velocity measurement and were dropped for that coordinate rather
             than sentinel-filled.
-        pars
+        pars : dict
             A dictionary of parameter values for the model component.
-        grids
+        grids : dict
             A dictionary of 1D grids for each coordinate in the model component. The
             keys should be the names of the coordinates you want to evaluate the model
             on, and must always contain the x coordinate.
-        grid_coord_names
+        grid_coord_names : list of tuple of str, optional
             A list of tuples of coordinate names to evaluate the model on. The default
             is to pair the x coordinate with each other coordinate in the model
             component. For example, if the model component has coordinates "phi1",
             "phi2", and "pm1", the default grid_coord_names would be [("phi1", "phi2"),
             ("phi1", "pm1")].
-        x_coord_name
+        x_coord_name : str, optional
             The name of the x coordinate to use for evaluating the model. If None, the
             default x coordinate will be used, which is taken to be the 0th coordinate
             name in the specified "coord_distributions".
-        axes
+        axes : matplotlib.axes.Axes or array of Axes, optional
             A matplotlib axes object to plot the residuals on. If None, a new figure and
             axes will be created.
-        label
+        label : bool, optional
             Whether to add labels to the axes.
-        pcolormesh_kwargs
-            Keyword arguments to pass to the matplotlib.pcolormesh() function.
-        smooth
+        pcolormesh_kwargs : dict, optional
+            Keyword arguments to pass to the matplotlib.pcolormesh() function. The
+            default colormap is ``coolwarm_r`` with symmetric limits from the
+            1st/99th percentile of the residuals.
+        smooth : float or None, optional
             The standard deviation of the Gaussian kernel to use for smoothing the
             residuals. If None, no smoothing is applied.
-        x_data
+        x_data : dict, optional
             Optional per-coordinate override for the x-axis array used both for
             binning the data histogram and for normalizing the model counts (the
             "N_data" used to convert the model's probability density into expected
@@ -283,6 +314,14 @@ class ModelMixin:
             directly, which is only correct when every coordinate's array shares a
             common length/ordering.
 
+        Returns
+        -------
+        fig : matplotlib.figure.Figure
+            The figure.
+        axes : numpy.ndarray
+            Array of axes, one per coordinate pair.
+        pcms : list of matplotlib.collections.QuadMesh
+            The pcolormesh artists.
         """
         from scipy.ndimage import gaussian_filter
 
@@ -352,16 +391,21 @@ class ModelMixin:
 
 @jax.tree_util.register_pytree_node_class
 class CoordinateMapping(dict):
-    """Note: This is needed because we use a mix of tuples and strings as keys in the
-    field dictionaries in ModelComponent below.
-    See: https://github.com/jax-ml/jax/issues/15358
+    """A dict that JAX can flatten when its keys mix strings and tuples.
 
+    `ModelComponent` stores its per-coordinate distributions and parameters
+    in dicts whose keys are coordinate names: strings such as ``"phi1"`` or
+    tuples such as ``("phi1", "phi2")`` for joint coordinates. JAX's default
+    dict flattening sorts keys with ``<``, which fails for mixed key types
+    (https://github.com/jax-ml/jax/issues/15358). This subclass registers its
+    own flattening, which sorts tuple keys by their first element.
     """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
     def tree_flatten(self):
+        """Flatten into (values, keys) for JAX, with keys in a stable order."""
         sorted_keys = sorted(
             self.keys(), key=lambda k: k[0] if isinstance(k, tuple) else k
         )
@@ -369,6 +413,7 @@ class CoordinateMapping(dict):
 
     @classmethod
     def tree_unflatten(cls, aux_data, children):
+        """Rebuild the mapping from the keys and values made by `tree_flatten`."""
         tmp = cls()
         for k, v in zip(aux_data, children, strict=True):
             tmp[k] = v
@@ -376,48 +421,73 @@ class CoordinateMapping(dict):
 
 
 class ModelComponent(eqx.Module, ModelMixin):
-    """
-    Creating evaluating the different components of the density model.
+    r"""One component of a density model: a product of per-coordinate distributions.
 
-    :param name:
-        the name of the model component (usually either 'background', 'stream', or 'offtrack')
-    :type name: str
+    The component's density over coordinates :math:`\boldsymbol{x}` is
 
-    :param coord_distributions:
-        a dictionary of the distributions of the component parameters.
-        The keys are the names of the component parameters
-        (e.g. `'phi1'`, `'phi2'`, `'mu_phi1'`, `'mu_phi2'`, `('phi1', 'phi2')`, etc.)
-    :type coord_distributions: dict[str | tuple, Any]
+    .. math::
 
-    :param coord_parameters:
-        a dictionary of the parameters of the distributions in `coord_distributions`.
-        The keys are the names of the component parameters (the keys in `coord_distributions`)
-        and the values are dictionaries containing the parameters for the distributions.
-        For example, a truncated normal distribution (`dist.TruncatedNormal` in numpyro)
-        might have the parameters loc, scale, low, and high.
-    :type coord_parameters: dict[str | tuple, dict[str, dist.Distribution | tuple | ArrayLike | dict]]
+        p(\boldsymbol{x}) = \prod_c p_c(x_c \mid \theta_c),
 
-    :param default_x_coord:
-        (optional) the default x-coordinate for the model component. default=None
-    :type default_x_coord: str | None
+    where each factor :math:`p_c` is the distribution given for coordinate
+    (or joint coordinate) :math:`c` in ``coord_distributions``. Conditional
+    distributions (e.g. a spline in phi1) get their conditioning values
+    through the arrays they are built with, so the factors can depend on
+    each other.
 
-    :param conditional_data:
-        (optional) a dictionary of any additional data that is required for evaluating the
-        log-probability of a coordinate's probability distribution. For example, a
-        spline-enabled distribution might require the phi1 data to evaluate the spline
-        at the phi1 values.
-        The keys are the names of the component parameters
-        (e.g. `'phi1'`, `'phi2'`, `'mu_phi1'`, `'mu_phi2'`, `('phi1', 'phi2')`, etc.)
-        and the values are dictionaries of the conditional data for those parameters. default=None
-    :type conditional_data: dict[CoordinateName, dict[str, str]]
+    Calling the component inside a numpyro model (``component(data, err)``)
+    creates the parameter sample sites and the likelihood. Parameter sites
+    are named ``"<component>:<coordinate>:<parameter>"``, e.g.
+    ``"stream:phi2:loc_vals"``; joint coordinates are joined with ``-``.
 
-    :attr:`_coord_names`
-        the names of the component parameters (the keys in `coord_distributions` and `coord_parameters`)
-    :type _coord_names: list[str]
+    Parameters
+    ----------
+    name : str
+        The name of the model component (usually 'background', 'stream', or
+        'offtrack'). Cannot contain ``":"``.
+    coord_distributions : dict
+        The distribution class (or any callable returning a numpyro
+        distribution) for each coordinate. Keys are coordinate names: a
+        string such as ``"phi1"``, or a tuple such as ``("phi1", "phi2")``
+        for coordinates modeled jointly. Coordinate names cannot contain
+        ``"-"`` or ``":"``. The insertion order sets the build order in
+        `make_dists`.
+    coord_parameters : dict
+        The arguments for each distribution in ``coord_distributions``, with
+        the same keys. Each value is a dict mapping argument name to one of:
 
-    :attr:`_sample_order`
-        the order in which the component parameters should be sampled
-    :type _sample_order: list[CoordinateName]
+        - a fixed value (number or array), passed as is;
+        - a `numpyro.distributions.Distribution`, used as the prior of a new
+          sample site;
+        - a dict of keyword arguments for `numpyro.sample` (e.g.
+          ``{"fn": dist.Uniform(-5, 5), "sample_shape": (n_knots,)}``);
+        - a `FromDist` marker, to reuse another coordinate's distribution
+          object;
+        - a tuple ``(wrapper, value)``, where ``wrapper`` is a callable applied
+          to the value above (e.g. to wrap mixture weights in
+          ``dist.Categorical``).
+    default_x_coord : str, optional
+        The default x coordinate for grid evaluation and plotting. Defaults
+        to the first coordinate in ``coord_distributions`` (or the first
+        element of it, if it is a joint coordinate).
+    conditional_data : dict, optional
+        For each coordinate whose distribution needs extra data at
+        evaluation time, a dict mapping the distribution's keyword argument
+        to the name of the coordinate that supplies it, e.g.
+        ``{"phi2": {"x": "phi1"}}``. This is used when sampling from the
+        component and when evaluating it on grids, and sets the
+        `ModelComponent.sample` order.
+
+    Raises
+    ------
+    ValueError
+        If the keys of ``coord_distributions`` and ``coord_parameters``
+        differ, if ``conditional_data`` has circular dependencies, or if a
+        name contains a forbidden character.
+
+    See Also
+    --------
+    ComponentMixtureModel : Combine components into a mixture.
     """
 
     name: str
@@ -505,15 +575,13 @@ class ModelComponent(eqx.Module, ModelMixin):
 
     @property
     def coord_names(self):
+        """All coordinate names (a list of str), with joint coordinates expanded."""
         return self._coord_names
 
     def _make_numpyro_name(
         self, coord_name: CoordinateName, arg_name: str | None = None
     ) -> str:
-        """
-        Convert a nested set of component name (this class name), coordinate name, and
-        parameter name into a single string for naming a parameter with
-        numpyro.sample().
+        """Make the numpyro site name for a component, coordinate and parameter.
 
         Parameters
         ----------
@@ -532,9 +600,7 @@ class ModelComponent(eqx.Module, ModelMixin):
         return f"{name}:{arg_name}"
 
     def _expand_numpyro_name(self, numpyro_name: str) -> tuple[str, str | tuple, str]:
-        """
-        Convert a numpyro name into a tuple of component name, coordinate name, and
-        parameter name.
+        """Split a numpyro site name into component, coordinate and parameter names.
 
         Parameters
         ----------
@@ -553,16 +619,23 @@ class ModelComponent(eqx.Module, ModelMixin):
         )
 
     def pack_params(self, pars: dict[CoordinateName, Any]) -> dict[str, Any]:
-        """
-        Convert a dictionary of parameters as a nested dictionary into a flat dictionary
-        with packed numpyro-compatible names.
+        """Flatten nested parameters into a dict keyed by numpyro site name.
 
         Parameters
         ----------
-        pars
+        pars : dict
             A dictionary of parameters where the keys are the names of the coordinates
             in the model component and the values are dictionaries of the parameters for
             each coordinate.
+
+        Returns
+        -------
+        dict
+            Parameters keyed by ``"<component>:<coordinate>:<parameter>"``.
+
+        See Also
+        --------
+        expand_numpyro_params : The inverse operation.
         """
         packed_pars: dict[str, Any] = {}
 
@@ -576,15 +649,25 @@ class ModelComponent(eqx.Module, ModelMixin):
     def expand_numpyro_params(
         self, pars: dict[str, Any], skip_invalid: bool = False
     ) -> dict[str | tuple, Any]:
-        """
-        Convert a dictionary of numpyro parameters into a nested dictionary where the
-        keys are the coordinate names and parameter name.
+        """Convert a flat dict of numpyro parameters into a nested dict.
 
         Parameters
         ----------
-        pars
+        pars : dict
             A dictionary of numpyro parameters where the keys are the names of the
             parameters created with numpyro.sample().
+        skip_invalid : bool, optional
+            Skip keys that are not of the form
+            ``"<component>:<coordinate>:<parameter>"`` instead of raising.
+
+        Returns
+        -------
+        dict
+            ``{coordinate: {parameter: value}}`` for this component.
+
+        See Also
+        --------
+        pack_params : The inverse operation.
         """
         expanded_pars: dict[str, dict] = {}
         for k, v in pars.items():
@@ -608,25 +691,34 @@ class ModelComponent(eqx.Module, ModelMixin):
         pars: dict[CoordinateName, Any] | None = None,
         dists: dict[CoordinateName, dist.Distribution] | None = None,
         ) -> dict[str | tuple, Any]:
+        """Make a dictionary of distributions for each coordinate in the component.
 
-        """
-        Make a dictionary of distributions for each coordinate in the component.
+        Inside a numpyro model this creates the parameter sample sites. With
+        ``pars``, the given values are used instead, which is how a fitted
+        model is evaluated.
 
         Parameters
         ----------
-        pars
-            A dictionary of parameters to pass to the numpyro.sample() calls that
-            create the distributions. The dictionary should be structured as follows:
-            {
-                "coord_name": {
-                    "arg_name": value
-                }
-            }
-            where "coord_name" is the name of the coordinate and "arg_name" is the name
-            of the argument to pass to the numpyro.sample() call that creates the
-            distribution. "value" is the value to pass to the numpyro.sample() call.
-        """
+        pars : dict, optional
+            Parameter values to use instead of sampling, structured as
+            ``{coord_name: {arg_name: value}}``, where ``arg_name`` is the
+            name of the distribution's argument. Arguments not given here
+            fall back to ``coord_parameters``.
+        dists : dict, optional
+            Already-built distributions for some coordinates (e.g. tied from
+            another component). These coordinates are not rebuilt.
 
+        Returns
+        -------
+        dict
+            ``{coord_name: distribution}`` for every coordinate, in the order
+            of ``coord_distributions``.
+
+        Raises
+        ------
+        KeyError
+            If a `FromDist` refers to a coordinate that is not built yet.
+        """
         pars = pars if pars is not None else {}
         dists = dists if dists is not None else {}
 
@@ -730,8 +822,19 @@ class ModelComponent(eqx.Module, ModelMixin):
     def __call__(
         self, data: dict[str, ArrayLike], err: dict[str, ArrayLike] | None = None
     ) -> None:
-        """
-        This sets up the model component in numpyro.
+        """Add this component's sample sites and likelihood to a numpyro model.
+
+        Each coordinate is scored separately. Coordinates with measurement
+        errors in ``err`` use the error-convolved density (see
+        `thalweg.distributions.convolved`).
+
+        Parameters
+        ----------
+        data : dict
+            Observed values keyed by coordinate name.
+        err : dict, optional
+            Gaussian measurement errors keyed by coordinate name. Joint
+            coordinates do not support errors.
         """
         if err is None:
             err = {}
@@ -776,19 +879,30 @@ class ModelComponent(eqx.Module, ModelMixin):
         pars: dict[CoordinateName, Any] | None = None,
         dists: dict[CoordinateName, dist.Distribution] | None = None,
     ) -> dict[CoordinateName, jax.Array]:
-        """
-        Sample from the model component. If no parameters `pars` are passed, this will
-        sample from the prior. All of the coordinate distributions must be sample-able
-        in order for this to work.
+        """Sample from the model component.
+
+        If no parameters ``pars`` are passed, the parameters are drawn from
+        the prior first. All of the coordinate distributions must be
+        sample-able for this to work. Coordinates are sampled in dependency
+        order, so conditional distributions get the values sampled for the
+        coordinates they depend on.
 
         Parameters
         ----------
-        key
+        key : jax.Array
             A JAX random key.
-        sample_shape (optional)
-            The shape of the samples to draw.
-        pars (optional)
+        sample_shape : tuple, optional
+            The shape of the samples to draw. Conditional coordinates take
+            their shape from the coordinates they depend on.
+        pars : dict, optional
             A dictionary of parameters for the model component.
+        dists : dict, optional
+            Already-built distributions for some coordinates.
+
+        Returns
+        -------
+        dict
+            Samples keyed by coordinate name.
         """
         if pars is None:
             dists_ = seed(self.make_dists, key)(dists=dists)
@@ -815,29 +929,47 @@ class ModelComponent(eqx.Module, ModelMixin):
         x_coord_name: str | None = None,
         dists: dict[CoordinateName, dist.Distribution] | None = None,
     ):
-        """
-        Evaluate the log-density of the model on 2D grids of coordinates paired with the
-        same x coordinate. For example, in the context of a stream model, the x
-        coordinate would likely be the "phi1" coordinate.
+        """Evaluate the log-density on 2D grids that share the same x coordinate.
+
+        For example, in the context of a stream model, the x coordinate would
+        likely be the "phi1" coordinate. If the x coordinate is only modeled
+        jointly with another coordinate, its marginal is computed by
+        integrating over the other one.
 
         Parameters
         ----------
-        pars
+        pars : dict
             A dictionary of parameter values for the model component.
-        grids
+        grids : dict
             A dictionary of 1D grids for each coordinate in the model component. The
             keys should be the names of the coordinates you want to evaluate the model
-            on, and must always contain the x coordinate.
-        grid_coord_names
+            on, and must always contain the x coordinate. These are bin
+            edges; the density is evaluated at the bin centers.
+        grid_coord_names : list of tuple of str, optional
             A list of tuples of coordinate names to evaluate the model on. The default
             is to pair the x coordinate with each other coordinate in the model
             component. For example, if the model component has coordinates "phi1",
             "phi2", and "pm1", the default grid_coord_names would be [("phi1", "phi2"),
             ("phi1", "pm1")].
-        x_coord_name
+        x_coord_name : str, optional
             The name of the x coordinate to use for evaluating the model. If None, the
             default x coordinate will be used, which is taken to be the 0th coordinate
             name in the specified "coord_distributions".
+        dists : dict, optional
+            Already-built distributions for some coordinates.
+
+        Returns
+        -------
+        grids_2d : dict
+            Meshgrids of the bin edges, keyed by coordinate pair.
+        ln_ps : dict
+            Joint log density of the pair at the bin centers, keyed by pair.
+
+        Raises
+        ------
+        ValueError
+            If a coordinate name is not in the component, or the pairs do not
+            all share the x coordinate.
         """
         x_coord_name = self.default_x_coord if x_coord_name is None else x_coord_name
 
@@ -969,15 +1101,29 @@ class ModelComponent(eqx.Module, ModelMixin):
     # Methods that can be overridden in subclasses:
     #
     def extra_ln_prior(self, pars: dict[str, Any]):
-        """
-        A log-prior to add to the total log-probability. This is useful for adding
-        custom priors or regularizations that are not part of the model components.
+        """Return an extra log-prior term (zero here; override in a subclass).
+
+        This is useful for adding custom priors or regularizations that are
+        not part of the coordinate distributions.
+
+        Parameters
+        ----------
+        pars : dict
+            Parameter values.
+
+        Returns
+        -------
+        float or jax.Array
+            The extra log-prior.
         """
         return 0.0
 
 
 def _ln_trapezoid(ln_y, x, axis=0):
-    """log of the trapezoid-rule integral of exp(ln_y) over x along `axis` (x same shape as ln_y)."""
+    """Log of the trapezoid-rule integral of exp(ln_y) over x along `axis`.
+
+    ``x`` has the same shape as ``ln_y``.
+    """
     ln_y = jnp.moveaxis(jnp.asarray(ln_y), axis, 0)
     x = jnp.moveaxis(jnp.asarray(x), axis, 0)
     dx = jnp.diff(x, axis=0)
@@ -986,47 +1132,54 @@ def _ln_trapezoid(ln_y, x, axis=0):
 
 
 class ComponentMixtureModel(eqx.Module, ModelMixin):
-    """
-    Creating a mixture model from multiple ModelComponent objects.
+    r"""A mixture of `ModelComponent` objects with a per-star mixture likelihood.
 
-    :param mixing_probs:
-        the distribution of the mixing probabilities for the components in the mixture model.
-        Can be any numpyro ``Distribution`` with ``event_shape == (n_components,)`` and
+    For each star :math:`n`,
+
+    .. math::
+
+        \ln \mathcal{L}_n = \ln \sum_k \pi_k \prod_c p_{k,c}(x_{n,c}),
+
+    where :math:`\pi_k` are the mixing probabilities and the product runs
+    over the coordinates star :math:`n` has. Calling the mixture inside a
+    numpyro model creates a ``"mixture-probs"`` site, all components'
+    parameter sites, and the likelihood factor.
+
+    Parameters
+    ----------
+    mixing_probs : numpyro.distributions.Distribution or array_like
+        The distribution of the mixing probabilities for the components in
+        the mixture model. Can be any numpyro ``Distribution`` with
+        ``event_shape == (n_components,)`` and
         ``support == constraints.simplex`` (e.g. ``dist.Dirichlet``, or a
-        ``dist.TransformedDistribution`` built from ``StickBreakingTransform``), or a plain
-        fixed array of shape ``(n_components,)``.
-    :type mixing_probs: dist.Distribution | ArrayLike
+        ``dist.TransformedDistribution`` built from
+        ``StickBreakingTransform``), or a plain fixed array of shape
+        ``(n_components,)``.
+    components : list of ModelComponent
+        The model components that make up the mixture model. Names must be
+        unique, and every component must have the same coordinate names.
+    tied_coordinates : dict, optional
+        Coordinates to share between components. A key is the name of a
+        model component in the mixture, and the value is a dictionary
+        mapping a coordinate name (or joint name) in that component to the
+        name of the component to take it from. For example,
+        ``tied_coordinates={"offtrack": {"pm1": "stream"}}`` means that the
+        "offtrack" component uses the "pm1" distribution of the "stream"
+        component (same distribution object, same parameters).
 
-    :param components:
-        a list of the model components that make up the mixture model
-    :type components: list[ModelComponent]
+    Attributes
+    ----------
+    coord_names : tuple of str
+        The coordinate names shared by all components.
 
-    :param tied_coordinates:
-        (optional) A dictionary of tied coordinates, where a key should be the name of a model
-        component in the mixture, and the value should be a dictionary with keys as
-        the names of the coordinates in the model component and values as the names
-        of the other model component to tie that coordinate to. For example,
-        tied_coordinates={"offtrack": {"pm1": "stream"}} means that for the model
-        component named "offtrack", use the "pm1" coordinate from the "stream" model
-        component. default=None
-    :type tied_coordinates: dict[str, dict[str, str]]
-
-    :attr:`coord_names`
-        the names of the component parameters
-        (the keys in `coord_distributions` and `coord_parameters` of each individual component).
-        Every component must have the same coordinate names so they can be combined
-    :type coord_names: tuple[str]
-
-    :attr:`_tied_order`:
-        Based on which coordinates are tied, the order in which the component distributions should be modeled.
-        First, components with no dependencies are modeled, then components with dependencies are modeled.
-    :type _tied_order: list[str]
-
-    :attr:`_components`:
-        a dictionary of the model components, where the keys are the names of the components and the values are the components themselves.
-        This is just a restructuring of the input list of components into a dictionary for easier access.
-    :type _components: dict[str, ModelComponent]
+    Raises
+    ------
+    ValueError
+        If the components are invalid, the number of mixing probabilities
+        does not match, a tied component is unknown, or the ties are
+        circular.
     """
+
     mixing_probs: dist.Distribution | ArrayLike
     components: list[ModelComponent]
     tied_coordinates: dict[str, dict[str, str]] = eqx.field(default=None)
@@ -1036,6 +1189,7 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
     _components: dict[str, ModelComponent] = eqx.field(init=False)
 
     def __post_init__(self):
+        """Validate the components and tied coordinates and set up the build order."""
         # Some validation of the input bits:
         coord_names = None
         for component in self.components:
@@ -1103,12 +1257,14 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
 
     @property
     def component_names(self) -> tuple[str, ...]:
+        """The component names (a tuple of str), in the order they were given."""
         return tuple(self._components.keys())
 
     def _make_tied_order(
         self, tied_coordinates: dict[str, dict[str, str]]
     ) -> list[str]:
-        """
+        """Order the components so that tied coordinates are built before use.
+
         Parameters
         ----------
         tied_coordinates
@@ -1185,11 +1341,15 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
         return all_dists
 
     def __getitem__(self, key: str) -> ModelComponent:
+        """Return the component with the given name."""
         return self._components[key]
 
     def _full_size(self, data: dict[str, ArrayLike]) -> int:
-        """Number of stars in the full sample: the length of any coordinate in
-        ``data`` that has no ``<coord>_valid`` mask (i.e. is not ragged)."""
+        """Return the number of stars in the full sample.
+
+        This is the length of any coordinate in ``data`` that has no
+        ``<coord>_valid`` mask (i.e. is not ragged).
+        """
         for name in self.coord_names:
             if name in data and _valid_mask_key(name) not in data:
                 return int(jnp.shape(data[name])[0])
@@ -1203,12 +1363,13 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
     def __call__(
         self, data: dict[str, ArrayLike], err: dict[str, ArrayLike] | None = None
     ) -> None:
-        """
-        This sets up the mixture model in numpyro.
+        r"""Add the mixture's sample sites and likelihood to a numpyro model.
 
         The likelihood is a proper per-star mixture: for each star,
 
-            ln L_n = logsumexp_k [ ln pi_k + sum_c ln p_k(x_{n,c}) ]
+        .. math::
+
+            \ln L_n = \mathrm{logsumexp}_k \Big[\ln \pi_k + \sum_c \ln p_k(x_{n,c})\Big]
 
         where the sum runs over the coordinates that star actually has. Each
         component evaluates its *own* coordinate keys, so one component can
@@ -1226,7 +1387,8 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
 
         Measurement errors: for each coordinate in ``err``, every component's
         density for that coordinate is analytically convolved with the
-        per-star Gaussian error, p_k(x_obs) = int p_k(t) N(x_obs | t, err) dt
+        per-star Gaussian error,
+        :math:`p_k(x_\mathrm{obs}) = \int p_k(t)\, \mathcal{N}(x_\mathrm{obs} \mid t, \epsilon)\, \mathrm{d}t`
         (exact for the (truncated) Normal families used here; see
         ``thalweg.distributions.convolved``). The fitted scales are
         intrinsic (deconvolved) widths. Joint (tuple) coordinates don't
@@ -1234,10 +1396,10 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
 
         Parameters
         ----------
-        data
+        data : dict
             Coordinate name -> observed values, plus ``<coord>_valid`` masks
             for ragged coordinates.
-        err
+        err : dict, optional
             Coordinate name -> per-star measurement errors, aligned with
             ``data[coord]``. Coordinates without an entry are treated as
             exact.
@@ -1322,16 +1484,19 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
     def pack_params(
         self, pars: dict[str, dict[CoordinateName, dict]]
     ) -> dict[str, Any]:
-        """
-        Convert a dictionary of parameters as a nested dictionary into a flat dictionary
-        with packed numpyro-compatible names.
+        """Flatten nested parameters into a dict keyed by numpyro site name.
 
         Parameters
         ----------
-        pars
+        pars : dict
             A dictionary of parameters where the keys are the names of the components in
             the model and the values are dictionaries of the parameters for each
             coordinate in the component.
+
+        Returns
+        -------
+        dict
+            Parameters keyed by ``"<component>:<coordinate>:<parameter>"``.
         """
         packed_pars = {}
         for component_name, component_pars in pars.items():
@@ -1343,15 +1508,25 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
     def expand_numpyro_params(
         self, pars: dict[str, Any], skip_invalid: bool = False
     ) -> dict[str, dict[CoordinateName, Any]]:
-        """
-        Convert a dictionary of numpyro parameters into a nested dictionary where the
-        keys are the coordinate names and parameter name.
+        """Convert a flat dict of numpyro parameters into a nested dict.
+
+        Tied coordinates are filled in from the component they are tied to.
+        Keys that do not belong to any component (e.g. ``"mixture-probs"``)
+        are kept at the top level.
 
         Parameters
         ----------
-        pars
+        pars : dict
             A dictionary of numpyro parameters where the keys are the names of the
             parameters created with numpyro.sample().
+        skip_invalid : bool, optional
+            Skip component keys that cannot be parsed instead of raising.
+
+        Returns
+        -------
+        dict
+            ``{component: {coordinate: {parameter: value}}}``, plus any
+            non-component keys.
         """
         pars = copy.deepcopy(pars)
 
@@ -1388,6 +1563,32 @@ class ComponentMixtureModel(eqx.Module, ModelMixin):
         grid_coord_names: list[tuple[str, str]] | None = None,
         x_coord_name: str | None = None,
     ):
+        """Evaluate the mixture's log density on 2D grids sharing an x coordinate.
+
+        Each component is evaluated with `ModelComponent.evaluate_on_2d_grids`
+        and the results are combined, weighted by ``pars["mixture-probs"]``.
+
+        Parameters
+        ----------
+        pars : dict
+            Parameters, either flat (numpyro site names, as returned by an
+            optimizer or guide) or already expanded by
+            `expand_numpyro_params`. Must contain ``"mixture-probs"``.
+        grids : dict
+            1D bin edges for each coordinate, keyed by coordinate name.
+        grid_coord_names : list of tuple of str, optional
+            Coordinate pairs to evaluate; see
+            `ModelComponent.evaluate_on_2d_grids`.
+        x_coord_name : str, optional
+            The shared x coordinate.
+
+        Returns
+        -------
+        grids_2d : dict
+            Meshgrids of the bin edges, keyed by coordinate pair.
+        ln_ps : dict
+            Mixture log density at the bin centers, keyed by pair.
+        """
         # Crude way of detecting if pars are already expanded or not:
         if all(name in pars for name in self.component_names):
             expanded_pars = pars

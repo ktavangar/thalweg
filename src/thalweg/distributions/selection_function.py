@@ -1,3 +1,5 @@
+"""Fixed survey completeness models used to correct physical density terms."""
+
 __all__ = ["MagLimSelectionFunction"]
 
 import jax
@@ -12,10 +14,10 @@ def _clip_preserve_gradients(x, min_, max_):
 def _bilinear_interp(
     x_nodes: ArrayLike, y_nodes: ArrayLike, values: ArrayLike, x: ArrayLike, y: ArrayLike
 ) -> jax.Array:
-    """
-    Differentiable bilinear interpolation of a 2D array ``values`` (shape
-    ``(len(x_nodes), len(y_nodes))``) on a rectangular grid, evaluated at
-    query points ``(x, y)``.
+    """Differentiable bilinear interpolation on a rectangular grid.
+
+    Interpolates a 2D array ``values`` (shape
+    ``(len(x_nodes), len(y_nodes))``), evaluated at query points ``(x, y)``.
 
     ``x_nodes``/``y_nodes`` must each be strictly increasing. Query points
     outside the grid are clamped to the grid edges (with gradients preserved
@@ -51,7 +53,8 @@ def _bilinear_interp(
 
 
 class MagLimSelectionFunction:
-    """
+    r"""A logistic completeness function with a sky-dependent limiting magnitude.
+
     A fixed (non-learned) survey selection/completeness function, giving the
     probability that a star of a given *observed* apparent magnitude at a
     given sky position (phi1, phi2) is detected/passes quality cuts.
@@ -71,11 +74,14 @@ class MagLimSelectionFunction:
     The completeness curve is modeled as a logistic function of magnitude
     relative to a *local* limiting magnitude that varies smoothly over the
     sky (``m_lim(phi1, phi2)``, e.g. driven by exposure depth, crowding, or
-    sky background) --
+    sky background):
 
-        S(mag, phi1, phi2) = sigmoid((m_lim(phi1, phi2) - mag) / width)
+    .. math::
 
-    -- i.e. the completeness curve's *shape* (set by ``width``) is assumed
+        S(m, \phi_1, \phi_2) = \mathrm{sigmoid}\left(
+            \frac{m_\mathrm{lim}(\phi_1, \phi_2) - m}{w}\right),
+
+    i.e. the completeness curve's *shape* (set by ``width``) is assumed
     universal across the footprint, and all of the spatial dependence is
     absorbed into the single scalar field ``m_lim(phi1, phi2)``. This is a
     standard approximation for sparse, high-Galactic-latitude fields (the
@@ -94,26 +100,26 @@ class MagLimSelectionFunction:
 
     Parameters
     ----------
-    phi1_nodes, phi2_nodes
+    phi1_nodes, phi2_nodes : array_like
         1D, strictly increasing arrays giving the phi1/phi2 grid nodes (in
         degrees) that ``mlim_grid`` is tabulated on. This grid is expected
         to be coarse -- completeness/depth is assumed to vary smoothly over
         the survey footprint, so a modest number of nodes (e.g. O(10-20)
         per axis) covering the data footprint should suffice; it does not
         need to resolve individual stars.
-    mlim_grid
+    mlim_grid : array_like
         2D array of shape ``(len(phi1_nodes), len(phi2_nodes))`` giving the
         local limiting (50%-completeness) apparent magnitude at each grid
         node. Build this once, offline, from your survey's own
         artificial-star-test or depth-map data -- analogous to how
         ``generate_stream_isochrone.py`` builds the fixed isochrone track
         used by ``IsochroneCMD``.
-    width
+    width : float
         Scale (mag) controlling how sharply completeness turns over around
         ``m_lim`` -- e.g. from a logistic fit to artificial-star recovery
         fractions vs. magnitude. Larger ``width`` means a more gradual
         (less step-function-like) completeness dropoff.
-    mag_min, mag_max
+    mag_min, mag_max : float
         Fixed apparent-magnitude integration bounds used to compute
         ``log_Z`` -- should match the valid apparent-magnitude range implied
         by the coordinate distribution this is attached to (e.g.
@@ -137,13 +143,38 @@ class MagLimSelectionFunction:
         self.mag_max = jnp.asarray(mag_max)
 
     def mlim(self, phi1: ArrayLike, phi2: ArrayLike) -> jax.Array:
-        """Locally interpolated limiting (50%-completeness) magnitude."""
+        """Return the locally interpolated limiting (50%-completeness) magnitude.
+
+        Parameters
+        ----------
+        phi1, phi2 : array_like
+            Sky positions (degrees). Positions outside the grid are clamped
+            to its edges.
+
+        Returns
+        -------
+        jax.Array
+            Limiting magnitude at each position.
+        """
         return _bilinear_interp(
             self.phi1_nodes, self.phi2_nodes, self.mlim_grid, phi1, phi2
         )
 
     def log_S(self, mag: ArrayLike, phi1: ArrayLike, phi2: ArrayLike) -> jax.Array:
-        """Log completeness, ``log S(mag, phi1, phi2)``."""
+        """Return the log completeness, ``log S(mag, phi1, phi2)``.
+
+        Parameters
+        ----------
+        mag : array_like
+            Observed apparent magnitude.
+        phi1, phi2 : array_like
+            Sky positions (degrees).
+
+        Returns
+        -------
+        jax.Array
+            Log detection probability.
+        """
         u = (self.mlim(phi1, phi2) - jnp.asarray(mag)) / self.width
         return jax.nn.log_sigmoid(u)
 
@@ -154,16 +185,32 @@ class MagLimSelectionFunction:
         mag_min: ArrayLike | None = None,
         mag_max: ArrayLike | None = None,
     ) -> jax.Array:
-        """
-        Log of ``Z(phi1, phi2) = \\int S(mag, phi1, phi2) dmag`` over
-        ``[mag_min, mag_max]`` (defaulting to the bounds set at
-        construction). Closed form via the antiderivative of the logistic
-        function, ``\\int sigmoid(u) du = softplus(u)``:
+        r"""Return the log of the completeness integrated over magnitude.
 
-            Z = width * (softplus(u_min) - softplus(u_max))
+        Computes :math:`\ln Z` with
+        :math:`Z(\phi_1, \phi_2) = \int S(m, \phi_1, \phi_2)\, \mathrm{d}m`
+        over ``[mag_min, mag_max]`` (defaulting to the bounds set at
+        construction). Closed form via the antiderivative of the logistic
+        function, :math:`\int \mathrm{sigmoid}(u)\, \mathrm{d}u = \mathrm{softplus}(u)`:
+
+        .. math::
+
+            Z = w\,[\mathrm{softplus}(u_\mathrm{min}) - \mathrm{softplus}(u_\mathrm{max})]
 
         with ``u_min = (m_lim - mag_min) / width`` and
         ``u_max = (m_lim - mag_max) / width``.
+
+        Parameters
+        ----------
+        phi1, phi2 : array_like
+            Sky positions (degrees).
+        mag_min, mag_max : float, optional
+            Integration bounds; default to the values set at construction.
+
+        Returns
+        -------
+        jax.Array
+            ``log Z`` at each position.
         """
         mlim = self.mlim(phi1, phi2)
         mag_min = self.mag_min if mag_min is None else jnp.asarray(mag_min)
