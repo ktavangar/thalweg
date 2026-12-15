@@ -63,7 +63,10 @@ def test_gridgmm(kwargs):
 
     logprob_vals = gmm.log_prob(vals)
     assert np.all(np.isfinite(logprob_vals[check]))
-    assert np.all(~np.isfinite(logprob_vals[~check]))
+    # Out-of-support values get a large finite sentinel (-1e10 per component)
+    # rather than -inf, so gradients stay NaN-free; check they are vanishingly
+    # unlikely instead of non-finite.
+    assert np.all(logprob_vals[~check] < -1e9)
     assert np.all(logprob_vals[check] >= gmm_notrunc.log_prob(vals[check]))
 
 

@@ -165,7 +165,7 @@ class TruncatedNormalSpline(NormalSpline):
         loc_vals
             Array of loc values at the knot locations.
         scale_vals
-            Array of log scale values at the knot locations.
+            Array of scale values at the knot locations.
         knots
             Array of spline knot locations.
         x

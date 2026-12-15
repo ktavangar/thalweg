@@ -163,7 +163,7 @@ class TestConstraintsTransform:
             ]
         )
         assert trans(test_data).shape == test_data.shape
-        with jax.experimental.enable_x64():
+        with jax.enable_x64(True):
             assert jnp.allclose(
                 test_data, trans.inv(trans(jnp.array(test_data, dtype=jnp.float64)))
             )

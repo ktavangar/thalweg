@@ -84,12 +84,16 @@ def test_methods(dist_):
     # Test evaluating log_prob with previously provided x grid:
     shape = dist_.x.shape + dist_.event_shape
     y = np.linspace(0, 1, np.prod(shape)).reshape(shape)
+    if dist_.event_shape:  # e.g. Dirichlet: values must lie on the simplex
+        y = (y + 0.1) / (y + 0.1).sum(axis=-1, keepdims=True)
     lp = dist_.log_prob(y)
     assert lp.shape == dist_.x.shape
 
     # Test evaluating log_prob with a different x grid:
     shape = x2.shape + dist_.event_shape
     y2 = np.linspace(0, 1, np.prod(shape)).reshape(shape)
+    if dist_.event_shape:  # e.g. Dirichlet: values must lie on the simplex
+        y2 = (y2 + 0.1) / (y2 + 0.1).sum(axis=-1, keepdims=True)
     lp = dist_.log_prob(y2, x=x2)
     assert lp.shape == x2.shape
 

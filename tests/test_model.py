@@ -70,7 +70,7 @@ def test_subclass():
             },
             "pm1": {
                 "loc_vals": dist.Uniform(-8, 20).expand([pm1_knots.shape[0]]),
-                "ln_scale_vals": dist.Uniform(-5, 5).expand([pm1_knots.shape[0]]),
+                "scale_vals": dist.Uniform(0.05, 5).expand([pm1_knots.shape[0]]),
                 "knots": pm1_knots,
                 "x": data["phi1"],
                 "low": pm1_lim[0],
@@ -98,7 +98,7 @@ def test_subclass():
         "phi2": jnp.linspace(*phi2_lim, 102),
         "pm1": jnp.linspace(-15.0, pm1_lim[1], 103),
     }
-    grids, ln_probs = bkg_model.evaluate_num_on_2d_grids(
+    grids, ln_probs = bkg_model.evaluate_on_2d_grids(
         MAP_p_unpacked, grids=grid_1ds, x_coord_name="phi1"
     )
 
@@ -119,7 +119,7 @@ def test_conditional_data():
             },
             "pm1": {
                 "loc_vals": dist.Uniform(-8, 20).expand([len(knots)]),
-                "ln_scale_vals": dist.Uniform(-5, 5).expand([len(knots)]),
+                "scale_vals": dist.Uniform(0.05, 5).expand([len(knots)]),
                 "knots": knots,
                 "x": x,
                 "spline_k": 3,
@@ -142,7 +142,7 @@ def test_conditional_data():
                 },
                 "pm1": {
                     "loc_vals": dist.Uniform(-8, 20).expand([len(knots)]),
-                    "ln_scale_vals": dist.Uniform(-5, 5).expand([len(knots)]),
+                    "scale_vals": dist.Uniform(0.05, 5).expand([len(knots)]),
                     "knots": knots,
                     "x": x,
                     "spline_k": 3,
