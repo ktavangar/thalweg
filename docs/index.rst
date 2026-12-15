@@ -1,6 +1,15 @@
 thalweg
 =======
 
+.. warning::
+
+   **Under construction.** thalweg and this documentation are still being
+   developed. Pages may be incomplete, and the API may change between
+   versions without notice. To reproduce published results, install the
+   version a paper used (see :doc:`getting-started/install`). For questions
+   or problems, open an issue on
+   `GitHub <https://github.com/ktavangar/thalweg/issues>`_.
+
 **thalweg** builds probabilistic density models of stellar streams and fits
 them to data with `JAX <https://docs.jax.dev>`_ and
 `numpyro <https://num.pyro.ai>`_. A model is a mixture of components (for

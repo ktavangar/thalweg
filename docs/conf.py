@@ -69,6 +69,11 @@ html_theme_options = {
     "github_url": "https://github.com/ktavangar/thalweg",
     "navigation_with_keys": False,
     "show_toc_level": 2,
+    # Banner at the top of every page. Remove it once the docs are complete.
+    "announcement": (
+        "These docs are under construction: pages may be incomplete or "
+        "change without notice."
+    ),
 }
 html_context = {
     "github_user": "ktavangar",
