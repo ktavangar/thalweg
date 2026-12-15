@@ -1,3 +1,11 @@
+"""A physical isochrone model for a stream's color-magnitude distribution.
+
+`IsochroneCMD` describes the stream's photometry as a single-age,
+single-metallicity isochrone shifted by a phi1-dependent distance modulus,
+with Gaussian color scatter, an optional luminosity function from an initial
+mass function, and an optional survey selection function.
+"""
+
 __all__ = [
     "IsochroneCMD",
     "dm_offset_curve",
@@ -20,9 +28,13 @@ from .selection_function import _bilinear_interp
 
 # Broken power-law initial mass functions, dN/dm ~ m**(-alpha_i) in each mass
 # segment (masses in Msun; slopes has one more entry than breaks).
+#: IMF slopes of Kroupa (2001).
 KROUPA_SLOPES = (0.3, 1.3, 2.3)  # Kroupa (2001)
+#: Mass breaks (Msun) of the Kroupa (2001) IMF.
 KROUPA_BREAKS = (0.08, 0.5)
+#: IMF slope of Salpeter (1955).
 SALPETER_SLOPES = (2.35,)  # Salpeter (1955)
+#: Mass breaks of the Salpeter IMF (none).
 SALPETER_BREAKS = ()
 
 
@@ -31,12 +43,30 @@ def _clip_preserve_gradients(x, min_, max_):
 
 
 def dm_offset_curve(knots: ArrayLike, vals: ArrayLike, x: ArrayLike, k: int = 3) -> jax.Array:
-    """phi1-dependent distance-modulus offset: interpolating spline through
-    ``vals`` at ``knots``, evaluated at ``x``. Cubic with natural endpoints if
-    there are at least 4 knots, otherwise linear. Constant beyond the end
-    knots (x is clipped to the knot range). Used by ``IsochroneCMD``
-    when ``dm_knots`` is given (and by analysis code, to evaluate fitted
-    offsets the same way)."""
+    """Evaluate a phi1-dependent distance-modulus offset.
+
+    This is an interpolating spline through ``vals`` at ``knots``, evaluated
+    at ``x``. Cubic with natural endpoints if there are at least 4 knots,
+    otherwise linear. Constant beyond the end knots (x is clipped to the knot
+    range). Used by ``IsochroneCMD`` when ``dm_knots`` is given (and by
+    analysis code, to evaluate fitted offsets the same way).
+
+    Parameters
+    ----------
+    knots : array_like
+        phi1 knot locations (degrees), increasing.
+    vals : array_like
+        Offset (mag) at each knot.
+    x : array_like
+        phi1 values at which to evaluate the offset.
+    k : int, optional
+        Spline degree when there are at least 4 knots.
+
+    Returns
+    -------
+    jax.Array
+        Offset at each ``x``.
+    """
     knots = jnp.asarray(knots)
     k = int(k) if knots.shape[0] >= 4 else 1
     kw = {"endpoints": "natural"} if k == 3 else {}
@@ -45,8 +75,10 @@ def dm_offset_curve(knots: ArrayLike, vals: ArrayLike, x: ArrayLike, k: int = 3)
 
 
 def _eval_poly(coeffs: ArrayLike, x: ArrayLike) -> jax.Array:
-    """Horner evaluation of polynomial coefficients (highest power first,
-    matching ``numpy.poly1d``'s convention)."""
+    """Evaluate a polynomial by Horner's rule.
+
+    Coefficients are highest power first, matching ``numpy.poly1d``.
+    """
     coeffs = jnp.asarray(coeffs)
 
     def body(acc, c):
@@ -57,8 +89,10 @@ def _eval_poly(coeffs: ArrayLike, x: ArrayLike) -> jax.Array:
 
 
 def _log_imf(mass, slopes, breaks):
-    """Log of a *continuous* broken power-law IMF (up to a constant):
-    ``xi(m) ~ m**(-slopes[i])`` between ``breaks[i-1]`` and ``breaks[i]``."""
+    """Log of a *continuous* broken power-law IMF (up to a constant).
+
+    ``xi(m) ~ m**(-slopes[i])`` between ``breaks[i-1]`` and ``breaks[i]``.
+    """
     slopes = tuple(float(a) for a in slopes)
     breaks = tuple(float(b) for b in breaks)
     if len(slopes) != len(breaks) + 1:
@@ -74,9 +108,9 @@ def _log_imf(mass, slopes, breaks):
 
 
 class IsochroneCMD(dist.Distribution):
-    r"""
-    Joint (magnitude1, magnitude2) density for a single-stellar-population
-    (SSP) isochrone track, evaluated at a phi1-dependent apparent distance
+    r"""Joint (magnitude1, magnitude2) density of a single-stellar-population isochrone.
+
+    This is the density for a single-stellar-population (SSP) isochrone track, evaluated at a phi1-dependent apparent distance
     modulus -- following the stream CMD modeling approach of Starkman et al.
     2025 ("Stream Members Only"). Rather than a flexible density estimator
     (as used for the more data-rich background CMD; see ``FlowDensity`` /
@@ -107,22 +141,22 @@ class IsochroneCMD(dist.Distribution):
 
     Parameters
     ----------
-    track_abs_mag
+    track_abs_mag : array_like
         Array of absolute-magnitude values (e.g. absolute Gaia G) along the
         isochrone, strictly monotonic (increasing OR decreasing), used as
         the spline "knots" for the ridge-line color(abs_mag) relation. See
         ``generate_stream_isochrone.restrict_to_monotonic_branch``.
-    track_color
+    track_color : array_like
         Array of color values (e.g. BP-RP) at each ``track_abs_mag``.
-    distmod_coeffs
+    distmod_coeffs : array_like
         Coefficients (highest power first, as in ``numpy.poly1d``) of a
         polynomial giving the apparent distance modulus as a function of
         phi1 (degrees), e.g. the Valluri et al. 2024 GD-1 track:
         ``np.poly1d([1/64**2, 100/64**2, (50/64)**2 + 18.82 - 4.45])``.
-    x
+    x : array_like
         Array of phi1 values (degrees) at which to evaluate the distance
         modulus.
-    dm_offset (optional)
+    dm_offset : float or array_like, optional
         Additive offset (mag) applied to the distance modulus, on top of
         ``distmod_coeffs(x)``. Defaults to 0 (i.e. trust the fixed
         Valluri+24 track exactly). Can be passed a numpyro prior (via
@@ -130,29 +164,29 @@ class IsochroneCMD(dist.Distribution):
         phi1-independent mismatch between the fixed literature distance
         track and this isochrone/photometric system. If ``dm_knots`` is
         given, an array with one offset per knot instead (see below).
-    dm_knots (optional)
+    dm_knots : array_like, optional
         phi1 knots (degrees) of a phi1-dependent offset. ``None`` (default):
         ``dm_offset`` is one constant. Otherwise the offset at phi1 is the
         spline (``dm_offset_curve``) through ``dm_offset`` at these knots, so
         the shape of the distance track can change too.
-    dm_spline_k (optional)
+    dm_spline_k : int, optional
         Degree of that spline (default 3, cubic with natural endpoints; 1 is
         used when there are fewer than 4 knots).
-    color_offset (optional)
+    color_offset : float, optional
         Additive offset (mag) applied to the isochrone's color, to absorb
         small systematics (e.g. reddening, metallicity, or model-isochrone
         mismatches) relative to the real data. Defaults to 0.
-    color_scale
+    color_scale : float, optional
         Intrinsic Gaussian scatter (mag) in color around the (offset)
         isochrone ridge line, at fixed absolute magnitude. Captures
         photometric errors, unresolved binaries, and any real population
         width not captured by the single-age/single-metallicity track.
-    spline_k (optional)
+    spline_k : int, optional
         Degree of the color(abs_mag) interpolating spline. Default 1
         (piecewise-linear), since isochrone tracks are typically sampled
         densely enough that higher-order interpolation isn't needed and a
         linear spline is guaranteed not to introduce spurious wiggles.
-    track_mass (optional)
+    track_mass : array_like, optional
         Array of initial stellar masses (Msun) at each track point (same
         length/order as ``track_abs_mag``; saved as ``initial_mass`` by
         ``generate_stream_isochrone.py``). If given, the marginal density in
@@ -166,16 +200,16 @@ class IsochroneCMD(dist.Distribution):
         sequence where nearly all observed stream stars live, so the CMD
         coordinate's likelihood actively disfavors a non-zero stream
         fraction. Defaults to ``None`` (uniform; exact old behavior).
-    imf_slopes, imf_breaks (optional)
+    imf_slopes, imf_breaks : tuple of float, optional
         Slopes ``alpha_i`` (``dN/dm ~ m**-alpha_i``) and mass breaks (Msun) of
         the broken power-law IMF used when ``track_mass`` is given. Default
         Kroupa (2001): slopes ``(0.3, 1.3, 2.3)``, breaks ``(0.08, 0.5)``.
         For Salpeter use ``imf_slopes=(2.35,)``, ``imf_breaks=()`` (see
         ``SALPETER_SLOPES``/``SALPETER_BREAKS``). Static (not fitted).
-    lf_smooth (optional)
+    lf_smooth : float, optional
         Absolute-magnitude bin width (mag) over which the luminosity function
         is averaged, default 0.1.
-    off_track_scale (optional)
+    off_track_scale : float, optional
         How the density behaves for a star whose implied absolute magnitude
         falls outside the isochrone track's range. ``None`` (default; old
         behavior): the density is held CONSTANT beyond the track ends (with
@@ -191,7 +225,7 @@ class IsochroneCMD(dist.Distribution):
         magnitude is, and uses ordinary (true-gradient) clipping: still
         finite and smooth, but the penalty is steep, genuine, and
         normalizable, so the track cannot be slid away from the data.
-    selection_function (optional)
+    selection_function : MagLimSelectionFunction, optional
         A fixed (non-learned) :class:`~thalweg.distributions.selection_function.MagLimSelectionFunction`
         (or any object exposing ``log_S(mag, phi1, phi2)`` plus
         ``phi1_nodes``/``phi2_nodes`` attributes), used to correct this
@@ -208,11 +242,13 @@ class IsochroneCMD(dist.Distribution):
         distance modulus (and the fitted ``dm_offset``) is accounted for and
         the result integrates to 1 over observed (mag, color). Defaults to
         ``None``: no selection correction, no ``phi2`` required.
-    phi2 (optional)
+    phi2 : array_like, optional
         Array of phi2 values (degrees), needed only if ``selection_function``
         is provided. Follows the same fixed-at-construction-but-overridable-
         per-call convention as ``x``. Ignored if ``selection_function`` is
         ``None``.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Distribution`.
     """
 
     support = dist.constraints.real_vector
@@ -312,7 +348,7 @@ class IsochroneCMD(dist.Distribution):
         return _eval_poly(self.distmod_coeffs, x) + self._dm_offset_at(x)
 
     def _dm_offset_at(self, x: ArrayLike) -> jax.Array:
-        """Distance-modulus offset at phi1 = x (a constant unless dm_knots)."""
+        """Return the distance-modulus offset at phi1 = x (a constant unless dm_knots)."""
         if self.dm_knots is None:
             return self.dm_offset
         flat = jnp.ravel(jnp.asarray(x))
@@ -324,26 +360,36 @@ class IsochroneCMD(dist.Distribution):
         x: ArrayLike | None = None,
         phi2: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Evaluates the log probability density for a batch of (magnitude1,
-        magnitude2) samples, e.g. ``(PS_g, PS_r)``.
+        """Evaluate the log density of (magnitude1, magnitude2) pairs.
+
+        For example ``(PS_g, PS_r)``.
 
         Parameters
         ----------
-        value
+        value : array_like
             Array of shape ``(..., 2)`` with columns ``(magnitude1,
             magnitude2)`` -- two raw apparent magnitudes, NOT a precomputed
             ``(color, magnitude)`` pair. The color is computed internally
             as ``magnitude1 - magnitude2``, and ``magnitude1`` is used as
             the apparent magnitude.
-        x
+        x : array_like, optional
             Array of phi1 values at which to evaluate the distance modulus.
             If not provided, the ``x`` values provided at initialization
             will be used.
-        phi2
+        phi2 : array_like, optional
             Array of phi2 values, only used (and only required, from either
             here or construction time) if ``self.selection_function`` is not
             ``None``. Ignored otherwise.
+
+        Returns
+        -------
+        jax.Array
+            Log density with shape ``value.shape[:-1]``.
+
+        Raises
+        ------
+        ValueError
+            If a selection function is set but no ``phi2`` is available.
         """
         x = self.x if x is None else jnp.asarray(x)
         value = jnp.asarray(value)
@@ -423,10 +469,12 @@ class IsochroneCMD(dist.Distribution):
         return color_lp + mag_lp + log_s - self._log_Z(x, phi2_)
 
     def _log_Z(self, x: ArrayLike, phi2: ArrayLike) -> jax.Array:
-        """log Z(phi1, phi2): the selection-weighted mass of the true
-        (pre-selection) population, by quadrature on a coarse phi1 x phi2
-        grid (using the current distance-modulus offset), bilinearly
-        interpolated to the requested positions."""
+        """Return log Z(phi1, phi2), the selection-weighted mass of the true population.
+
+        Computed by quadrature on a coarse phi1 x phi2 grid (using the current
+        distance-modulus offset), bilinearly interpolated to the requested
+        positions.
+        """
         sf = self.selection_function
         p1 = jnp.linspace(sf.phi1_nodes[0], sf.phi1_nodes[-1], 64)
         p2 = jnp.asarray(sf.phi2_nodes)
@@ -464,9 +512,11 @@ class IsochroneCMD(dist.Distribution):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws (magnitude1, magnitude2) samples: absolute magnitude uniform
-        over the track's valid range, color drawn from a Gaussian around
+        """Draw (magnitude1, magnitude2) samples from the pre-selection population.
+
+        Absolute magnitude is drawn from the luminosity function (or
+        uniformly over the track's valid range if no ``track_mass`` was
+        given), color is drawn from a Gaussian around
         the (offset) isochrone ridge line at that absolute magnitude, then
         both shifted to apparent magnitude via the phi1-dependent distance
         modulus and converted back to the raw (magnitude1, magnitude2)
@@ -481,6 +531,20 @@ class IsochroneCMD(dist.Distribution):
         mock-catalog generation or predictive checks, in which case you'd
         currently need to apply the thinning (e.g. rejection sampling
         against ``selection_function.log_S``) yourself. Left as future work.
+
+        Parameters
+        ----------
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
+            Leading sample shape.
+        x : array_like, optional
+            phi1 values; if given, they fully set the batch shape.
+
+        Returns
+        -------
+        jax.Array
+            Samples with shape ``(*sample_shape, *x.shape, 2)``.
         """
         # NOTE: a per-call `x` must *fully* override the batch shape (matching
         # `log_prob`'s convention, and the sibling `NormalSpline.sample`),

@@ -34,6 +34,22 @@ dependencies = [
     "jax_ext @ git+https://github.com/adrn/jax-ext"
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest>=6",
+    "matplotlib",
+]
+docs = [
+    "sphinx>=7",
+    "pydata-sphinx-theme",
+    "myst-nb",
+    "sphinx-copybutton",
+    "matplotlib",
+]
+
+[project.urls]
+Homepage = "https://github.com/ktavangar/thalweg"
+
 [tool.hatch]
 version.source = "vcs"
 build.hooks.vcs.version-file = "src/thalweg/_version.py"
@@ -85,6 +101,7 @@ ignore_missing_imports = true
 
 [tool.ruff.lint]
 extend-select = [
+  "D",        # pydocstyle (numpy convention, see below)
   "B",        # flake8-bugbear
   "I",        # isort
   "ARG",      # flake8-unused-arguments
@@ -117,7 +134,13 @@ ignore = [
 # Uncomment if using a _compat.typing backport
 # typing-modules = ["pyia._compat.typing"]
 
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
 [tool.ruff.lint.per-file-ignores]
+"tests/**" = ["D"]
+"docs/**" = ["D"]
+"notebooks/**" = ["D"]
 # "tests/**" = ["T20"]
 # "noxfile.py" = ["T20"]
 

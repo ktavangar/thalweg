@@ -1,3 +1,5 @@
+"""Plotting helpers for data and models in 2D projections (e.g. phi1 vs. phi2, pm1)."""
+
 import numpy as np
 
 
@@ -72,13 +74,31 @@ def plot_data_projections(
     pcolormesh_kwargs=None,
     x_data=None,
 ):
-    """
-    TODO:
-    - coord_names should be a list of tuples like [('phi1', 'phi2')]
+    """Plot 2D histograms of data in projections that share an x coordinate.
+
+    One panel per coordinate pair, e.g. phi1 vs. phi2, phi1 vs. pm1. The
+    panels have the same layout as `ModelMixin.plot_model_projections`, so
+    data, model and residual figures can be compared directly.
 
     Parameters
     ----------
-    ...
+    data : dict
+        Data arrays keyed by coordinate name.
+    grids : dict
+        1D bin edges for each coordinate, keyed by coordinate name. The first
+        key is used as the x coordinate when ``coord_names`` is not given.
+    coord_names : list of tuple of str, optional
+        Coordinate pairs to plot, e.g. ``[("phi1", "phi2"), ("phi1", "pm1")]``.
+        Defaults to the first grid key paired with each other grid key.
+    axes : matplotlib.axes.Axes or array of Axes, optional
+        Axes to draw on, one per pair. A new figure is made if not given.
+    label : bool, optional
+        Whether to label the y axes (and x axes when they are not shared).
+    smooth : float or None, optional
+        Standard deviation (in bins) of a Gaussian filter applied to each
+        histogram. ``None`` for no smoothing.
+    pcolormesh_kwargs : dict, optional
+        Keyword arguments for `matplotlib.axes.Axes.pcolormesh`.
     x_data : dict[str, array_like] | None
         Optional per-coordinate override for the x-axis array used when
         histogramming a `name_pair`. Callers whose `data` dict is "ragged"
@@ -90,6 +110,20 @@ def plot_data_projections(
         `x_data` (or `x_data` is None), this falls back to the old behavior
         of using `data[name_pair[0]]` directly, which is only correct when
         every coordinate's array shares a common length/ordering.
+
+    Returns
+    -------
+    fig : matplotlib.figure.Figure
+        The figure.
+    axes : numpy.ndarray
+        Array of axes, one per coordinate pair.
+    pcms : list of matplotlib.collections.QuadMesh
+        The pcolormesh artists, one per pair.
+
+    Notes
+    -----
+    Axis labels are known for ``phi1``, ``phi2``, ``pm1``, ``pm2`` and
+    ``rv``. With ``label=True`` other coordinate names raise a `KeyError`.
     """
     from scipy.ndimage import gaussian_filter
 

@@ -1,3 +1,5 @@
+"""A Dirichlet distribution whose concentrations vary smoothly with another coordinate."""
+
 __all__ = ["DirichletSpline"]
 
 from typing import Any
@@ -10,11 +12,61 @@ from jax_cosmo.scipy.interpolate import InterpolatedUnivariateSpline
 
 
 def eval_spline(knots: jax.Array, vals: jax.Array, x: jax.Array, k: int):
+    """Evaluate an interpolating spline through ``(knots, vals)`` at ``x``.
+
+    Parameters
+    ----------
+    knots : jax.Array
+        Knot locations, shape ``(n_knots,)``.
+    vals : jax.Array
+        Spline values at the knots, shape ``(n_knots,)``.
+    x : jax.Array
+        Points at which to evaluate the spline.
+    k : int
+        Spline degree.
+
+    Returns
+    -------
+    jax.Array
+        Spline values at ``x``, same shape as ``x``.
+
+    Notes
+    -----
+    Uses ``jax_cosmo``'s ``InterpolatedUnivariateSpline`` with
+    ``endpoints="not-a-knot"``.
+    """
     spl = InterpolatedUnivariateSpline(knots, vals, k=k, endpoints="not-a-knot")
     return spl(x)
 
 
 class DirichletSpline(dist.Dirichlet):
+    r"""A Dirichlet distribution with spline-controlled concentrations.
+
+    Each concentration parameter :math:`\alpha_j(x)` is an interpolating
+    spline through values at fixed knots, evaluated at conditioning values
+    ``x`` (e.g. phi1). Non-positive spline values are replaced by the
+    smallest positive float.
+
+    Parameters
+    ----------
+    concentration_vals : array_like
+        Concentration values at the knot locations, shape
+        ``(n_components, n_knots)``.
+    knots : array_like
+        Spline knot locations, shape ``(n_knots,)``.
+    x : array_like
+        Values at which to evaluate the splines.
+    spline_k : int, optional
+        Degree of the spline.
+    validate_args : bool, optional
+        Passed to `numpyro.distributions.Dirichlet`.
+
+    Raises
+    ------
+    ValueError
+        If ``concentration_vals`` is not two-dimensional.
+    """
+
     def __init__(
         self,
         concentration_vals: ArrayLike,
@@ -24,21 +76,6 @@ class DirichletSpline(dist.Dirichlet):
         *,
         validate_args=None,
     ):
-        """
-        Represents a Dirichlet distribution where the concentration parameters are
-        controlled by splines that are evaluated at some other parameter values x.
-
-        Parameters
-        ----------
-        concentration_vals
-            Array of concentration values at the knot locations.
-        knots
-            Array of spline knot locations.
-        x
-            Array of x values at which to evaluate the splines.
-        spline_k
-            Degree of the spline.
-        """
         # Should have shape (n_knots, )
         self.knots = jnp.array(knots)
 
@@ -75,18 +112,22 @@ class DirichletSpline(dist.Dirichlet):
         sample_shape: Any = (),
         x: ArrayLike | None = None,
     ) -> jax.Array | Any:
-        """
-        Draws samples from the distribution.
+        """Draw samples from the distribution.
 
         Parameters
         ----------
-        key
-            JAX random number generator key.
-        sample_shape
+        key : jax.Array
+            JAX random key.
+        sample_shape : tuple, optional
             Shape of the sample.
-        x
-            Array of x values at which to evaluate the splines. If not provided, the
-            x values provided at initialization will be used.
+        x : array_like, optional
+            Values at which to evaluate the splines. If not provided, the
+            ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Samples on the simplex.
         """
         if x is None:
             return super().sample(key, sample_shape)
@@ -96,16 +137,20 @@ class DirichletSpline(dist.Dirichlet):
         return obj.sample(key, sample_shape)
 
     def log_prob(self, value: ArrayLike, x: ArrayLike | None = None) -> jax.Array | Any:
-        """
-        Evaluates the log probability density for a batch of samples given by value.
+        """Evaluate the log probability density.
 
         Parameters
         ----------
-        value
-            Array of samples to evaluate the log probability for.
-        x
-            Array of x values at which to evaluate the splines. If not provided, the
-            x values provided at initialization will be used.
+        value : array_like
+            Points on the simplex.
+        x : array_like, optional
+            Values at which to evaluate the splines. If not provided, the
+            ``x`` given at initialization is used.
+
+        Returns
+        -------
+        jax.Array
+            Log density of each value.
         """
         if x is None:
             return super().log_prob(value)
