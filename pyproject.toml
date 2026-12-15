@@ -24,10 +24,16 @@ dependencies = [
     "astropy>=5",
     "scipy>=1.8",
     "packaging",
-    "jax",
-    "jaxlib",
+    # Upper bounds: with jax 0.12 / numpyro 0.22, 7 tests fail (numpyro's
+    # stricter distribution parameter validation). Remove once fixed.
+    "jax<0.12",
+    "jaxlib<0.12",
     "jax_cosmo",  # TODO: use interpax instead?
-    "numpyro",
+    # jax_cosmo imports pkg_resources, which setuptools removed in version 81:
+    # without this pin, `import thalweg` fails with
+    # "ModuleNotFoundError: No module named 'pkg_resources'".
+    "setuptools<81",
+    "numpyro<0.22",
     "numpyro_ext",
     "equinox",
     "flowjax",
@@ -76,6 +82,8 @@ allow-direct-references = true
   filterwarnings = [
     "error",
     "ignore::DeprecationWarning",
+    # Emitted by setuptools<81 when jax_cosmo imports pkg_resources.
+    "ignore:pkg_resources is deprecated as an API:UserWarning",
   ]
   log_cli_level = "INFO"
   minversion = "6.0"

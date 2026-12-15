@@ -9,6 +9,15 @@ for code that recovers the kinematic tracks of stellar streams
 
 ## Installation
 
+thalweg needs Python 3.10 or later and `setuptools<81`. `jax_cosmo` imports
+`pkg_resources`, which setuptools 81 removed. The pin is in thalweg's
+dependencies, but if `import thalweg` fails with
+`ModuleNotFoundError: No module named 'pkg_resources'`, run
+`pip install "setuptools<81"` in the same environment.
+It also needs `jax<0.12`, `jaxlib<0.12` and `numpyro<0.22`, because newer
+versions validate distribution parameters more strictly. These pins are in the
+dependencies too.
+
 ```bash
 pip install git+https://github.com/ktavangar/thalweg
 ```
