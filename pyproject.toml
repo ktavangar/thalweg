@@ -12,7 +12,7 @@ authors = [
 description = "Quantifying stellar stream membership with probabilistic models"
 readme = "README.md"
 license.file = "LICENSE"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
   "Intended Audience :: Science/Research",
   "License :: OSI Approved :: MIT License",
@@ -24,10 +24,12 @@ dependencies = [
     "astropy>=5",
     "scipy>=1.8",
     "packaging",
+    # Lower bound: jax.enable_x64 (used in the tests) first appears in 0.8,
+    # which needs Python >= 3.11.
     # Upper bounds: with jax 0.12 / numpyro 0.22, 7 tests fail (numpyro's
     # stricter distribution parameter validation). Remove once fixed.
-    "jax<0.12",
-    "jaxlib<0.12",
+    "jax>=0.8,<0.12",
+    "jaxlib>=0.8,<0.12",
     "jax_cosmo",  # TODO: use interpax instead?
     # jax_cosmo imports pkg_resources, which setuptools removed in version 81:
     # without this pin, `import thalweg` fails with
@@ -154,7 +156,7 @@ convention = "numpy"
 
 
 # [tool.pylint]
-# py-version = "3.10"
+# py-version = "3.11"
 # ignore-paths = [".*/_version.py"]
 # reports.output-format = "colorized"
 # similarities.ignore-imports = "yes"

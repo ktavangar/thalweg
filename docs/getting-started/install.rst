@@ -4,7 +4,7 @@ Installation
 Requirements
 ------------
 
-- Python 3.10 or later.
+- Python 3.11 or later (jax 0.8 and newer need it).
 - setuptools older than version 81. thalweg uses splines from ``jax_cosmo``,
   which imports ``pkg_resources``, and setuptools removed ``pkg_resources`` in
   version 81. thalweg's dependencies already include ``setuptools<81``, so
@@ -21,14 +21,14 @@ Requirements
 
   With setuptools 80, the import prints a ``UserWarning`` that
   ``pkg_resources is deprecated``. The warning is harmless.
-- jax and jaxlib older than 0.12, and numpyro older than 0.22. Newer versions
+- jax and jaxlib 0.8 or newer but older than 0.12, and numpyro older than 0.22. Newer versions
   validate distribution parameters more strictly, and parts of thalweg fail
   with them. These upper bounds are also in thalweg's dependencies, so
   ``pip install`` picks compatible versions. To fix an existing environment:
 
   .. code-block:: bash
 
-     python -m pip install "jax<0.12" "jaxlib<0.12" "numpyro<0.22"
+     python -m pip install "jax>=0.8,<0.12" "jaxlib>=0.8,<0.12" "numpyro<0.22"
 
 From GitHub
 -----------
